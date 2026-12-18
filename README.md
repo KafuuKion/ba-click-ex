@@ -1,6 +1,14 @@
-# BA Click EX for macOS
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/icon-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/icon-light.png">
+    <img src="assets/icon-light.png" alt="BA Click EX" width="128" height="128">
+  </picture>
+</p>
 
-原生 macOS（Swift + Metal）**蔚蓝档案（Blue Archive）** 鼠标点击特效、指针尾迹与打字按键特效悬浮层。
+<h1 align="center">BA Click EX for macOS</h1>
+
+<p align="center">原生 macOS（Swift + Metal）<strong>蔚蓝档案（Blue Archive）</strong> 鼠标点击特效、指针尾迹与打字按键特效悬浮层。</p>
 
 > 基于 [HarryHello/ba-click-mac](https://github.com/HarryHello/ba-click-mac) 二次开发 · 当前版本：**v3.0.0** · [与上游对比](https://github.com/HarryHello/ba-click-mac/compare/main...KafuuKion:ba-click-ex:main)
 

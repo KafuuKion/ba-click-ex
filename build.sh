@@ -32,6 +32,7 @@ copy_runtime_resources() {
   mkdir -p "$dest"
   cp \
     Resources/AppIcon.icns \
+    Resources/Assets.car \
     Resources/bar_icon_22.png \
     Resources/bar_icon_44.png \
     Resources/circle.rgba \
@@ -59,6 +60,8 @@ write_info_plist() {
     <key>CFBundleDisplayName</key>
     <string>BA Click EX</string>
     <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIconName</key>
     <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>

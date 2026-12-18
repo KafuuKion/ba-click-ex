@@ -1,19 +1,16 @@
 #!/bin/bash
-# Build the app icon from a modern Icon Composer .icon package
-# (macOS 26+ / Xcode 26 format: icon.json + Assets/*.svg) into:
-#   - Resources/AppIcon.icns (all sizes, used by the .app bundle)
+# Build native Light/Dark adaptive macOS icon assets from an Icon Composer
+# .icon package (icons/AppIcon.icon) plus the monochrome menu bar template:
+#   - Resources/Assets.car (native macOS Light + Dark adaptive AppIcon)
+#   - Resources/AppIcon.icns (legacy/fallback icon bundle)
+#   - assets/icon-light.png & assets/icon-dark.png (256x256 README previews)
+#   - Resources/bar_icon_22.png & Resources/bar_icon_44.png (from icons/bar_icon.svg)
 #
-# Uses the ictool CLI bundled inside /Applications/Icon Composer.app.
-# Usage: ./tools/build-icon.sh [path/to/icon.icon]
+# Usage: ./tools/build-icon.sh [path/to/AppIcon.icon]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-ICON="${1:-icons/icon.icon}"
-ICT="/Applications/Icon Composer.app/Contents/Executables/ictool"
-if [ ! -x "$ICT" ]; then
-  echo "error: ictool not found at $ICT (Icon Composer.app missing)" >&2
-  exit 1
-fi
+ICON="${1:-icons/AppIcon.icon}"
 if [ ! -f "$ICON/icon.json" ]; then
   echo "error: $ICON is not an Icon Composer .icon package" >&2
   exit 1
@@ -22,35 +19,87 @@ fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-# Render the square (shared) rendition at 1024x1024. The .icon format is
-# full-bleed: macOS applies its own squircle mask, so no corners are baked.
-"$ICT" "$ICON" \
-  --export-image \
-  --output-file "$TMP/icon-1024.png" \
-  --platform iOS \
-  --rendition Default \
-  --width 512 --height 512 --scale 2
+mkdir -p "$TMP/out" "$TMP/AppIcon.icon"
+cp -R "$ICON"/. "$TMP/AppIcon.icon/"
 
-mkdir -p "$TMP/AppIcon.iconset"
-python3 - "$TMP" <<'PY'
-from PIL import Image
-import os, sys
-tmp = sys.argv[1]
-src = Image.open(os.path.join(tmp, 'icon-1024.png')).convert('RGBA')
-sizes = {
-    'icon_16x16.png': 16,       'icon_16x16@2x.png': 32,
-    'icon_32x32.png': 32,       'icon_32x32@2x.png': 64,
-    'icon_128x128.png': 128,    'icon_128x128@2x.png': 256,
-    'icon_256x256.png': 256,    'icon_256x256@2x.png': 512,
-    'icon_512x512.png': 512,    'icon_512x512@2x.png': 1024,
+# Compile native Light + Dark Assets.car and fallback AppIcon.icns via actool.
+xcrun actool "$TMP/AppIcon.icon" \
+  --compile "$TMP/out" \
+  --output-format human-readable-text \
+  --notices --warnings --errors \
+  --output-partial-info-plist "$TMP/partial.plist" \
+  --app-icon AppIcon \
+  --include-all-app-icons \
+  --enable-on-demand-resources NO \
+  --development-region en \
+  --target-device mac \
+  --minimum-deployment-target 14.0 \
+  --platform macosx >/dev/null
+
+cp "$TMP/out/Assets.car" Resources/Assets.car
+cp "$TMP/out/AppIcon.icns" Resources/AppIcon.icns
+echo "✅ Resources/Assets.car & Resources/AppIcon.icns from $ICON"
+
+# Export crisp squircle Light/Dark renditions for README if ictool is available.
+ICT=""
+for candidate in \
+  "/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool" \
+  "/Applications/Icon Composer.app/Contents/Executables/ictool"; do
+  if [ -x "$candidate" ]; then
+    ICT="$candidate"
+    break
+  fi
+done
+
+if [ -n "$ICT" ]; then
+  "$ICT" "$TMP/AppIcon.icon" --export-image --output-file assets/icon-light.png --platform macOS --rendition Default --width 128 --height 128 --scale 2 >/dev/null
+  "$ICT" "$TMP/AppIcon.icon" --export-image --output-file assets/icon-dark.png --platform macOS --rendition Dark --width 128 --height 128 --scale 2 >/dev/null
+  echo "✅ assets/icon-light.png & assets/icon-dark.png"
+else
+  echo "⚠️  ictool not found; skipped assets/icon-{light,dark}.png export" >&2
+fi
+
+# Rasterize menu bar template PNGs (22x22 1x, 44x44 2x) from icons/bar_icon.svg.
+if [ -f "icons/bar_icon.svg" ]; then
+  swift - icons/bar_icon.svg Resources/bar_icon_22.png Resources/bar_icon_44.png <<'SWIFT'
+import AppKit
+import Foundation
+
+let args = CommandLine.arguments
+let svgURL = URL(fileURLWithPath: args[1])
+guard let image = NSImage(contentsOf: svgURL) else {
+    fputs("error: failed to load \(svgURL.path)\n", stderr)
+    exit(1)
 }
-out = os.path.join(tmp, 'AppIcon.iconset')
-for name, size in sizes.items():
-    img = src.resize((size, size), Image.LANCZOS)
-    img.save(os.path.join(out, name))
-print(f"wrote {len(sizes)} icon sizes")
-PY
 
-iconutil -c icns "$TMP/AppIcon.iconset" -o Resources/AppIcon.icns
+func render(size: Int, to path: String) {
+    let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: size,
+        pixelsHigh: size,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    )!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    let rect = NSRect(x: 0, y: 0, width: size, height: size)
+    NSColor.clear.setFill()
+    rect.fill()
+    image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+    NSColor.black.setFill()
+    rect.fill(using: .sourceIn)
+    NSGraphicsContext.restoreGraphicsState()
+    let data = rep.representation(using: .png, properties: [:])!
+    try! data.write(to: URL(fileURLWithPath: path))
+}
 
-echo "✅ Resources/AppIcon.icns from $ICON"
+render(size: 22, to: args[2])
+render(size: 44, to: args[3])
+SWIFT
+  echo "✅ Resources/bar_icon_22.png & Resources/bar_icon_44.png"
+fi
