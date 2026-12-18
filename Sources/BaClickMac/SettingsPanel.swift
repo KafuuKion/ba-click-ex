@@ -2,387 +2,105 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Management panel. Window-wide glass (including the title bar). The
-/// Form lives in the area below the title bar so it cannot draw or scroll
-/// under the traffic lights. Slider values use a system SwiftUI TextField.
+/// Top-level categories in the Option A sidebar layout.
+enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
+    case general
+    case colors
+    case click
+    case trail
+    case particles
+    case typing
+
+    var id: String { rawValue }
+
+    var titleKey: String {
+        switch self {
+        case .general: return "tabGeneral"
+        case .colors: return "tabColors"
+        case .click: return "tabClick"
+        case .trail: return "tabTrail"
+        case .particles: return "tabParticles"
+        case .typing: return "tabTyping"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .general: return "gearshape"
+        case .colors: return "paintpalette"
+        case .click: return "cursorarrow.click"
+        case .trail: return "scribble.variable"
+        case .particles: return "sparkles"
+        case .typing: return "keyboard"
+        }
+    }
+}
+
+/// Management panel using a native macOS NavigationSplitView sidebar layout
+/// that adopts macOS 26/27 Liquid Glass styling automatically.
 struct SettingsPanelView: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var updates: UpdateManager
+    @State private var selectedTab: SettingsTab = .general
     @State private var confirmReset = false
+    @State private var axTrusted = TypingMonitor.isAccessibilityTrusted()
 
     var body: some View {
-        Form {
-            Section(L10n.t("sectionGeneral")) {
-                Picker(L10n.t("language"), selection: store.binding(\.language)) {
-                    Text("自动 / Auto").tag("auto")
-                    Text("中文").tag("zh")
-                    Text("English").tag("en")
-                    Text("日本語").tag("ja")
-                }
-                switchRow(L10n.t("enableEffects"), isOn: store.binding(\.enabled))
-                switchRow(
-                    L10n.t("powerConnectedOnly"),
-                    isOn: store.binding(\.powerConnectedOnly),
-                    help: L10n.t("powerConnectedOnlyHelp")
-                )
-                switchRow(L10n.t("launchAtLogin"), isOn: $store.launchAtLogin)
-                Picker(L10n.t("refreshRate"), selection: store.binding(\.refreshRate)) {
-                    Text("30").tag(30)
-                    Text("60").tag(60)
-                    Text("120").tag(120)
-                    Text("240").tag(240)
-                }
-                disabledAppsSection
-            }
-
-            Section {
-                if store.model.colorPresets.isEmpty {
-                    Text(L10n.t("colorPresetsEmpty"))
-                        .foregroundStyle(.secondary)
-                } else {
-                    let activeColors = ColorConfiguration.capture(from: store.model)
-                    ForEach(store.model.colorPresets) { preset in
-                        ColorPresetRow(
-                            preset: preset,
-                            isCurrent: preset.colors == activeColors,
-                            onApply: { store.applyColorPreset(id: preset.id) },
-                            onUpdate: { store.updateColorPreset(id: preset.id) },
-                            onRename: { store.renameColorPreset(id: preset.id, to: $0) },
-                            onDelete: { store.removeColorPreset(id: preset.id) }
-                        )
-                    }
-                }
-            } header: {
-                HStack {
-                    Text(L10n.t("sectionColorPresets"))
-                    Spacer()
-                    Button(L10n.t("saveColorPreset")) {
-                        store.saveCurrentColorPreset()
-                    }
-                    .controlSize(.small)
-                }
-            }
-
-            Section {
-                slider(
-                    L10n.t("hueOffset"),
-                    value: store.binding(\.globalHueOffset),
-                    range: FXSettings.globalHueOffsetMin...FXSettings.globalHueOffsetMax,
-                    decimals: 0
-                )
-                .help(L10n.t("globalColorOffsetHelp"))
-                slider(
-                    L10n.t("saturationOffset"),
-                    value: store.binding(\.globalSaturationOffset),
-                    range: FXSettings.globalColorComponentOffsetMin...FXSettings.globalColorComponentOffsetMax
-                )
-                .help(L10n.t("globalColorOffsetHelp"))
-                slider(
-                    L10n.t("valueOffset"),
-                    value: store.binding(\.globalValueOffset),
-                    range: FXSettings.globalColorComponentOffsetMin...FXSettings.globalColorComponentOffsetMax
-                )
-                .help(L10n.t("globalColorOffsetHelp"))
-            } header: {
-                HStack {
-                    Text(L10n.t("sectionGlobalColorOffset"))
-                    Spacer()
-                    Button(L10n.t("resetOffset")) {
-                        store.resetGlobalColorOffset()
-                    }
-                    .controlSize(.small)
-                    .disabled(
-                        store.model.globalHueOffset == 0
-                            && store.model.globalSaturationOffset == 0
-                            && store.model.globalValueOffset == 0
-                    )
-                }
-            }
-
-            Section(L10n.t("sectionClickEffect")) {
-                slider(L10n.t("clickSize"), value: store.clickScaleBinding(), range: FXSettings.clickScaleMin...FXSettings.clickScaleMax)
-                slider(
-                    L10n.t("clickBrightness"),
-                    value: store.binding(\.clickBrightness),
-                    range: FXSettings.clickBrightnessMin...FXSettings.clickBrightnessMax
-                )
-                .help(L10n.t("clickBrightnessHelp"))
-                slider(
-                    L10n.t("clickGlowStrength"),
-                    value: store.binding(\.clickBloomStrength),
-                    range: FXSettings.clickBloomStrengthMin...FXSettings.clickBloomStrengthMax
-                )
-                .help(L10n.t("clickGlowStrengthHelp"))
-                switchRow(L10n.t("holdParticlesEnabled"), isOn: store.binding(\.holdParticlesEnabled))
-                if store.model.holdParticlesEnabled {
-                    slider(
-                        L10n.t("holdParticlesRate"),
-                        value: store.binding(\.holdParticlesRate),
-                        range: FXSettings.holdParticlesRateMin...FXSettings.holdParticlesRateMax
-                    )
-                    .help(L10n.t("holdParticlesRateHelp"))
-                }
-                switchRow(L10n.t("rightClickEffect"), isOn: store.binding(\.rightClickEnabled))
-                if store.model.rightClickEnabled {
-                    buttonColorBlock(
-                        actionTitle: L10n.t("rightClickColorAction"),
-                        config: \.rightClickColor
-                    )
-                }
-                switchRow(L10n.t("middleClickEffect"), isOn: store.binding(\.middleClickEnabled))
-                if store.model.middleClickEnabled {
-                    buttonColorBlock(
-                        actionTitle: L10n.t("middleClickColorAction"),
-                        config: \.middleClickColor
-                    )
-                }
-            }
-
-            Section(L10n.t("clickDiskSection")) {
-                slider(L10n.t("clickDiskOpacity"), value: store.binding(\.clickDiskOpacity), range: 0...1.0)
-                slider(
-                    L10n.t("partDuration"),
-                    value: store.binding(\.diskLifetimeMs),
-                    range: FXSettings.diskLifetimeMin...FXSettings.diskLifetimeMax,
-                    decimals: 0
-                )
-                colorModePicker(title: L10n.t("diskColor"), mode: store.binding(\.diskColorMode))
-                colorModeExtras(
-                    mode: store.model.diskColorMode,
-                    startTitle: L10n.t("diskColor"),
-                    endTitle: L10n.t("diskColorEnd"),
-                    start: store.hexStringBinding(\.diskColor),
-                    end: store.hexStringBinding(\.diskColorEnd),
-                    palette: \.diskPalette,
-                    defaultHex: store.model.diskColor,
-                    hueSaturation: store.binding(\.diskHueSaturation),
-                    hueValue: store.binding(\.diskHueValue)
-                )
-            }
-
-            Section(L10n.t("clickRingSection")) {
-                slider(
-                    L10n.t("partDuration"),
-                    value: store.binding(\.ringLifetimeMs),
-                    range: FXSettings.ringLifetimeMin...FXSettings.ringLifetimeMax,
-                    decimals: 0
-                )
-                colorModePicker(title: L10n.t("ringColor"), mode: store.binding(\.ringColorMode))
-                colorModeExtras(
-                    mode: store.model.ringColorMode,
-                    startTitle: L10n.t("ringColor"),
-                    endTitle: L10n.t("ringColorEnd"),
-                    start: store.hexStringBinding(\.ringColor),
-                    end: store.hexStringBinding(\.ringColorEnd),
-                    palette: \.ringPalette,
-                    defaultHex: store.model.ringColor,
-                    hueSaturation: store.binding(\.ringHueSaturation),
-                    hueValue: store.binding(\.ringHueValue)
-                )
-            }
-
-            Section(L10n.t("sectionTrail")) {
-                switchRow(
-                    L10n.t("trailOnlyWhenHolding"),
-                    isOn: store.trailOnlyWhenHoldingBinding(),
-                    help: L10n.t("trailOnlyWhenHoldingHelp")
-                )
-                switchRow(
-                    L10n.t("trailSmoothing"),
-                    isOn: store.binding(\.trailSmoothingEnabled),
-                    help: L10n.t("trailSmoothingHelp")
-                )
-                slider(L10n.t("trailThickness"), value: store.binding(\.trailScale), range: 0.5...5.0)
-                slider(
-                    L10n.t("trailBrightness"),
-                    value: store.binding(\.trailBrightness),
-                    range: FXSettings.trailBrightnessMin...FXSettings.trailBrightnessMax
-                )
-                .help(L10n.t("trailBrightnessHelp"))
-                colorModePicker(title: L10n.t("trailColorMode"), mode: store.binding(\.trailColorMode))
-                colorModeExtras(
-                    mode: store.model.trailColorMode,
-                    startTitle: L10n.t("trailColor"),
-                    endTitle: L10n.t("trailColorEnd"),
-                    start: store.hexStringBinding(\.trailColor),
-                    end: store.hexStringBinding(\.trailColorEnd),
-                    palette: \.trailPalette,
-                    defaultHex: store.model.trailColor,
-                    hueSaturation: store.binding(\.trailHueSaturation),
-                    hueValue: store.binding(\.trailHueValue),
-                    hueStride: store.binding(\.trailHueStride)
-                )
-            }
-
-            Section(L10n.t("sectionGlow")) {
-                slider(
-                    L10n.t("trailGlow"),
-                    value: store.binding(\.trailBloomStrength),
-                    range: FXSettings.trailBloomStrengthMin...FXSettings.trailBloomStrengthMax
-                )
-                    .help(L10n.t("trailGlowHelp"))
-                slider(
-                    L10n.t("bloomDiffusion"),
-                    value: store.binding(\.bloomDiffusion),
-                    range: FXSettings.bloomDiffusionMin...FXSettings.bloomDiffusionMax,
-                    decimals: 1
-                )
-                .help(L10n.t("bloomDiffusionHelp"))
-                slider(
-                    L10n.t("bloomStrength"),
-                    value: store.binding(\.bloomStrength),
-                    range: FXSettings.bloomStrengthMin...FXSettings.bloomStrengthMax
-                )
-                .help(L10n.t("bloomStrengthHelp"))
-                colorModePicker(title: L10n.t("glowColorSection"), mode: store.binding(\.glowColorMode))
-                colorModeExtras(
-                    mode: store.model.glowColorMode,
-                    startTitle: L10n.t("glowColor"),
-                    endTitle: L10n.t("glowColorEnd"),
-                    start: store.hexStringBinding(\.glowColor),
-                    end: store.hexStringBinding(\.glowColorEnd),
-                    palette: \.glowPalette,
-                    defaultHex: store.model.glowColor,
-                    hueSaturation: store.binding(\.glowHueSaturation),
-                    hueValue: store.binding(\.glowHueValue),
-                    hueStride: store.binding(\.glowHueStride)
-                )
-            }
-            .help(L10n.t("glowColorHelp"))
-
-            Section(L10n.t("sectionParticles")) {
-                switchRow(
-                    L10n.t("shardsOnlyWhenHolding"),
-                    isOn: store.binding(\.shardsOnlyWhenHolding),
-                    help: L10n.t("shardsOnlyWhenHoldingHelp")
-                )
-                slider(L10n.t("triangleScale"), value: store.binding(\.triangleScale), range: FXSettings.triangleScaleMin...FXSettings.triangleScaleMax)
-                slider(L10n.t("triangleOpacity"), value: store.binding(\.triangleOpacity), range: 0...1.0, decimals: 2)
-                slider(
-                    L10n.t("partDuration"),
-                    value: store.binding(\.clickShardLifetimeMs),
-                    range: FXSettings.clickShardLifetimeMin...FXSettings.clickShardLifetimeMax,
-                    decimals: 0
-                )
-                slider(
-                    L10n.t("clickShardSpreadScale"),
-                    value: store.binding(\.clickShardSpreadScale),
-                    range: FXSettings.clickShardSpreadScaleMin...FXSettings.clickShardSpreadScaleMax
-                )
-                .help(L10n.t("clickShardSpreadScaleHelp"))
-                switchRow(
-                    L10n.t("shardFlicker"),
-                    isOn: store.binding(\.shardFlickerEnabled),
-                    help: L10n.t("shardFlickerHelp")
-                )
-                if store.model.shardFlickerEnabled {
-                    slider(
-                        L10n.t("shardFlickerDuration"),
-                        value: store.binding(\.shardFlickerDuration),
-                        range: EffectColoring.flickerDurationMin...EffectColoring.flickerDurationMax
-                    )
-                    .help(L10n.t("shardFlickerDurationHelp"))
-                    slider(
-                        L10n.t("shardFlickerFrequency"),
-                        value: store.binding(\.shardFlickerFrequency),
-                        range: EffectColoring.flickerFrequencyMin...EffectColoring.flickerFrequencyMax,
-                        decimals: 0
-                    )
-                    .help(L10n.t("shardFlickerFrequencyHelp"))
-                }
-                Picker(L10n.t("particleColorMode"), selection: store.binding(\.particleColorMode)) {
-                    Text(L10n.t("colorModeOriginal")).tag(ParticleColorMode.original.rawValue)
-                    Text(L10n.t("colorModeSolid")).tag(ParticleColorMode.single.rawValue)
-                    Text(L10n.t("colorModeGradient")).tag(ParticleColorMode.gradient.rawValue)
-                    Text(L10n.t("colorModeRandom")).tag(ParticleColorMode.random.rawValue)
-                    Text(L10n.t("colorModeRandomHue")).tag(ParticleColorMode.randomHue.rawValue)
-                }
-                if store.model.particleColorMode == ParticleColorMode.single.rawValue
-                    || store.model.particleColorMode == ParticleColorMode.gradient.rawValue {
-                    HexColorRow(title: L10n.t("particleColor"), hex: store.hexStringBinding(\.particleColor))
-                }
-                if store.model.particleColorMode == ParticleColorMode.gradient.rawValue {
-                    HexColorRow(title: L10n.t("particleColorEnd"), hex: store.hexStringBinding(\.particleColorEnd))
-                }
-                if EffectColoring.isRandomMode(store.model.particleColorMode) {
-                    randomPaletteEditor(palette: \.particlePalette, defaultHex: store.model.particleColor)
-                }
-                if EffectColoring.isRandomHueMode(store.model.particleColorMode) {
-                    hueSliders(
-                        saturation: store.binding(\.particleHueSaturation),
-                        value: store.binding(\.particleHueValue)
-                    )
-                }
-            }
-
-            Section {
-                if store.model.themeAssets.isEmpty {
-                    Text(L10n.t("themeEmpty"))
-                        .foregroundStyle(.secondary)
-                }
-            } header: {
-                HStack {
-                    Text(L10n.t("themeSection"))
-                    Spacer()
-                    Button(L10n.t("importSVG")) {
-                        store.requestImportThemes?()
-                    }
-                    .controlSize(.small)
-                }
-            }
-
-            ForEach(store.model.themeAssets) { asset in
-                themeCard(asset)
-            }
-
-            Section {
-                switchRow(L10n.t("clickCountEnabled"), isOn: store.binding(\.clickCountEnabled))
-                if store.model.clickCountEnabled {
-                    Text(String(format: L10n.t("clickCountLabel"), store.model.clickCount))
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Section(L10n.t("sectionUpdates")) {
-                switchRow(
-                    L10n.t("autoUpdateCheck"),
-                    isOn: store.binding(\.autoUpdateCheck),
-                    help: L10n.t("autoUpdateCheckHelp")
-                )
+        NavigationSplitView(columnVisibility: .constant(.all)) {
+            List(SettingsTab.allCases, selection: $selectedTab) { tab in
                 HStack(spacing: 8) {
-                    Button(action: { updates.checkForUpdates() }) {
-                        Text(L10n.t("checkForUpdates")).frame(maxWidth: .infinity)
-                    }
-                    .disabled(updateBusy)
-                    Button(action: { updates.openRepository() }) {
-                        Text(L10n.t("openGitHub")).frame(maxWidth: .infinity)
-                    }
-                }
-                HStack {
-                    statusText
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer()
-                    if updates.state == .updateAvailable {
-                        Button(L10n.t("updateNow")) { updates.installUpdate() }
-                            .controlSize(.small)
+                    Label(L10n.t(tab.titleKey), systemImage: tab.symbolName)
+                    Spacer(minLength: 0)
+                    if tab == .typing && store.model.typingEffectEnabled && !axTrusted {
+                        Circle()
+                            .fill(Color.orange)
+                            .frame(width: 7, height: 7)
                     }
                 }
+                .tag(tab)
             }
-
-            Section {
-                HStack {
-                    Button(L10n.t("resetToDefaults")) { confirmReset = true }
-                    Spacer()
-                    Button(L10n.t("quit")) { NSApp.terminate(nil) }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 172, ideal: 184, max: 210)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                sidebarFooter
+            }
+            .toolbar(removing: .sidebarToggle)
+        } detail: {
+            Form {
+                tabContent(selectedTab)
+            }
+            .formStyle(.grouped)
+            .id(selectedTab)
+            .navigationTitle(L10n.t(selectedTab.titleKey))
+        }
+        .navigationSplitViewStyle(.balanced)
+        .frame(minWidth: 620, idealWidth: 700, minHeight: 460, idealHeight: 560)
+        .onAppear {
+            axTrusted = TypingMonitor.isAccessibilityTrusted()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            let trusted = TypingMonitor.isAccessibilityTrusted()
+            let becameTrusted = trusted && !axTrusted
+            axTrusted = trusted
+            if becameTrusted {
+                store.onTypingPermissionGranted?()
+            }
+        }
+        .task(id: store.model.typingEffectEnabled && !axTrusted) {
+            guard store.model.typingEffectEnabled && !axTrusted else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1.5))
+                guard !Task.isCancelled else { break }
+                let trusted = TypingMonitor.isAccessibilityTrusted()
+                if trusted != axTrusted {
+                    axTrusted = trusted
+                    if trusted {
+                        store.onTypingPermissionGranted?()
+                        break
+                    }
                 }
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .frame(minWidth: 420, idealWidth: 440, minHeight: 360)
         .confirmationDialog(
             L10n.t("resetConfirm"),
             isPresented: $confirmReset,
@@ -393,6 +111,716 @@ struct SettingsPanelView: View {
             }
             Button(L10n.t("cancel"), role: .cancel) {}
         }
+    }
+
+    private var sidebarFooter: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            HStack(spacing: 8) {
+                Text(L10n.t("enableEffects"))
+                    .font(.caption)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Toggle("", isOn: store.binding(\.enabled))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .controlSize(.mini)
+            }
+            Text("v\(AppInfo.version)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(10)
+    }
+
+    @ViewBuilder
+    private func tabContent(_ tab: SettingsTab) -> some View {
+        switch tab {
+        case .general:
+            generalTabContent
+        case .colors:
+            colorsTabContent
+        case .click:
+            clickTabContent
+        case .trail:
+            trailTabContent
+        case .particles:
+            particlesTabContent
+        case .typing:
+            typingTabContent
+        }
+    }
+
+    @ViewBuilder
+    private var generalTabContent: some View {
+        Section(L10n.t("sectionGeneral")) {
+            Picker(L10n.t("language"), selection: store.binding(\.language)) {
+                Text("自动 / Auto").tag("auto")
+                Text("中文").tag("zh")
+                Text("English").tag("en")
+                Text("日本語").tag("ja")
+            }
+            switchRow(L10n.t("enableEffects"), isOn: store.binding(\.enabled))
+            switchRow(
+                L10n.t("powerConnectedOnly"),
+                isOn: store.binding(\.powerConnectedOnly),
+                help: L10n.t("powerConnectedOnlyHelp")
+            )
+            switchRow(L10n.t("launchAtLogin"), isOn: $store.launchAtLogin)
+            Picker(L10n.t("refreshRate"), selection: store.binding(\.refreshRate)) {
+                Text("30").tag(30)
+                Text("60").tag(60)
+                Text("120").tag(120)
+                Text("240").tag(240)
+            }
+        }
+
+        Section {
+            AppListDropEditor(
+                apps: store.model.disabledApps,
+                emptyText: L10n.t("disabledAppsEmpty"),
+                dropText: L10n.t("disabledAppsDrop"),
+                removeLabel: L10n.t("removeDisabledApp"),
+                onRemove: { store.removeDisabledApp(id: $0) },
+                onDropURLs: { store.addDisabledApps(from: $0) }
+            )
+        } header: {
+            HStack {
+                Text(L10n.t("disabledApps"))
+                    .help(L10n.t("disabledAppsHelp"))
+                Spacer()
+                Button(L10n.t("addDisabledApp")) {
+                    store.requestPickDisabledApps?()
+                }
+                .controlSize(.small)
+            }
+        }
+
+        Section(L10n.t("sectionGeneralStats")) {
+            switchRow(L10n.t("clickCountEnabled"), isOn: store.binding(\.clickCountEnabled))
+            if store.model.clickCountEnabled {
+                Text(String(format: L10n.t("clickCountLabel"), store.model.clickCount))
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        Section(L10n.t("sectionUpdates")) {
+            switchRow(
+                L10n.t("autoUpdateCheck"),
+                isOn: store.binding(\.autoUpdateCheck),
+                help: L10n.t("autoUpdateCheckHelp")
+            )
+            HStack(spacing: 8) {
+                Button(action: { updates.checkForUpdates() }) {
+                    Text(L10n.t("checkForUpdates")).frame(maxWidth: .infinity)
+                }
+                .disabled(updateBusy)
+                Button(action: { updates.openRepository() }) {
+                    Text(L10n.t("openGitHub")).frame(maxWidth: .infinity)
+                }
+            }
+            HStack {
+                statusText
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer()
+                if updates.state == .updateAvailable {
+                    Button(L10n.t("updateNow")) { updates.installUpdate() }
+                        .controlSize(.small)
+                }
+            }
+        }
+
+        Section {
+            HStack {
+                Button(L10n.t("resetToDefaults")) { confirmReset = true }
+                Spacer()
+                Button(L10n.t("quit")) { NSApp.terminate(nil) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var colorsTabContent: some View {
+        Section {
+            if store.model.colorPresets.isEmpty {
+                Text(L10n.t("colorPresetsEmpty"))
+                    .foregroundStyle(.secondary)
+            } else {
+                let activeColors = ColorConfiguration.capture(from: store.model)
+                ForEach(store.model.colorPresets) { preset in
+                    ColorPresetRow(
+                        preset: preset,
+                        isCurrent: preset.colors == activeColors,
+                        onApply: { store.applyColorPreset(id: preset.id) },
+                        onUpdate: { store.updateColorPreset(id: preset.id) },
+                        onRename: { store.renameColorPreset(id: preset.id, to: $0) },
+                        onDelete: { store.removeColorPreset(id: preset.id) }
+                    )
+                }
+            }
+        } header: {
+            HStack {
+                Text(L10n.t("sectionColorPresets"))
+                Spacer()
+                Button(L10n.t("saveColorPreset")) {
+                    store.saveCurrentColorPreset()
+                }
+                .controlSize(.small)
+            }
+        }
+
+        Section {
+            slider(
+                L10n.t("hueOffset"),
+                value: store.binding(\.globalHueOffset),
+                range: FXSettings.globalHueOffsetMin...FXSettings.globalHueOffsetMax,
+                decimals: 0
+            )
+            .help(L10n.t("globalColorOffsetHelp"))
+            slider(
+                L10n.t("saturationOffset"),
+                value: store.binding(\.globalSaturationOffset),
+                range: FXSettings.globalColorComponentOffsetMin...FXSettings.globalColorComponentOffsetMax
+            )
+            .help(L10n.t("globalColorOffsetHelp"))
+            slider(
+                L10n.t("valueOffset"),
+                value: store.binding(\.globalValueOffset),
+                range: FXSettings.globalColorComponentOffsetMin...FXSettings.globalColorComponentOffsetMax
+            )
+            .help(L10n.t("globalColorOffsetHelp"))
+        } header: {
+            HStack {
+                Text(L10n.t("sectionGlobalColorOffset"))
+                Spacer()
+                Button(L10n.t("resetOffset")) {
+                    store.resetGlobalColorOffset()
+                }
+                .controlSize(.small)
+                .disabled(
+                    store.model.globalHueOffset == 0
+                        && store.model.globalSaturationOffset == 0
+                        && store.model.globalValueOffset == 0
+                )
+            }
+        }
+
+        Section {
+            if store.model.themeAssets.isEmpty {
+                Text(L10n.t("themeEmpty"))
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            HStack {
+                Text(L10n.t("themeSection"))
+                Spacer()
+                Button(L10n.t("importSVG")) {
+                    store.requestImportThemes?()
+                }
+                .controlSize(.small)
+            }
+        }
+
+        ForEach(store.model.themeAssets) { asset in
+            themeCard(asset)
+        }
+    }
+
+    @ViewBuilder
+    private var clickTabContent: some View {
+        Section(L10n.t("sectionClickEffect")) {
+            slider(L10n.t("clickSize"), value: store.clickScaleBinding(), range: FXSettings.clickScaleMin...FXSettings.clickScaleMax)
+            slider(
+                L10n.t("clickBrightness"),
+                value: store.binding(\.clickBrightness),
+                range: FXSettings.clickBrightnessMin...FXSettings.clickBrightnessMax
+            )
+            .help(L10n.t("clickBrightnessHelp"))
+            slider(
+                L10n.t("clickGlowStrength"),
+                value: store.binding(\.clickBloomStrength),
+                range: FXSettings.clickBloomStrengthMin...FXSettings.clickBloomStrengthMax
+            )
+            .help(L10n.t("clickGlowStrengthHelp"))
+            switchRow(L10n.t("holdParticlesEnabled"), isOn: store.binding(\.holdParticlesEnabled))
+            if store.model.holdParticlesEnabled {
+                slider(
+                    L10n.t("holdParticlesRate"),
+                    value: store.binding(\.holdParticlesRate),
+                    range: FXSettings.holdParticlesRateMin...FXSettings.holdParticlesRateMax
+                )
+                .help(L10n.t("holdParticlesRateHelp"))
+            }
+            switchRow(L10n.t("rightClickEffect"), isOn: store.binding(\.rightClickEnabled))
+            if store.model.rightClickEnabled {
+                buttonColorBlock(
+                    actionTitle: L10n.t("rightClickColorAction"),
+                    config: \.rightClickColor
+                )
+            }
+            switchRow(L10n.t("middleClickEffect"), isOn: store.binding(\.middleClickEnabled))
+            if store.model.middleClickEnabled {
+                buttonColorBlock(
+                    actionTitle: L10n.t("middleClickColorAction"),
+                    config: \.middleClickColor
+                )
+            }
+        }
+
+        Section(L10n.t("clickDiskSection")) {
+            slider(L10n.t("clickDiskOpacity"), value: store.binding(\.clickDiskOpacity), range: 0...1.0)
+            slider(
+                L10n.t("partDuration"),
+                value: store.binding(\.diskLifetimeMs),
+                range: FXSettings.diskLifetimeMin...FXSettings.diskLifetimeMax,
+                decimals: 0
+            )
+            colorModePicker(title: L10n.t("diskColor"), mode: store.binding(\.diskColorMode))
+            colorModeExtras(
+                mode: store.model.diskColorMode,
+                startTitle: L10n.t("diskColor"),
+                endTitle: L10n.t("diskColorEnd"),
+                start: store.hexStringBinding(\.diskColor),
+                end: store.hexStringBinding(\.diskColorEnd),
+                palette: \.diskPalette,
+                defaultHex: store.model.diskColor,
+                hueSaturation: store.binding(\.diskHueSaturation),
+                hueValue: store.binding(\.diskHueValue)
+            )
+        }
+
+        Section(L10n.t("clickRingSection")) {
+            slider(
+                L10n.t("partDuration"),
+                value: store.binding(\.ringLifetimeMs),
+                range: FXSettings.ringLifetimeMin...FXSettings.ringLifetimeMax,
+                decimals: 0
+            )
+            colorModePicker(title: L10n.t("ringColor"), mode: store.binding(\.ringColorMode))
+            colorModeExtras(
+                mode: store.model.ringColorMode,
+                startTitle: L10n.t("ringColor"),
+                endTitle: L10n.t("ringColorEnd"),
+                start: store.hexStringBinding(\.ringColor),
+                end: store.hexStringBinding(\.ringColorEnd),
+                palette: \.ringPalette,
+                defaultHex: store.model.ringColor,
+                hueSaturation: store.binding(\.ringHueSaturation),
+                hueValue: store.binding(\.ringHueValue)
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var trailTabContent: some View {
+        Section(L10n.t("sectionTrail")) {
+            switchRow(
+                L10n.t("trailOnlyWhenHolding"),
+                isOn: store.trailOnlyWhenHoldingBinding(),
+                help: L10n.t("trailOnlyWhenHoldingHelp")
+            )
+            switchRow(
+                L10n.t("trailSmoothing"),
+                isOn: store.binding(\.trailSmoothingEnabled),
+                help: L10n.t("trailSmoothingHelp")
+            )
+            slider(L10n.t("trailThickness"), value: store.binding(\.trailScale), range: 0.5...5.0)
+            slider(
+                L10n.t("trailBrightness"),
+                value: store.binding(\.trailBrightness),
+                range: FXSettings.trailBrightnessMin...FXSettings.trailBrightnessMax
+            )
+            .help(L10n.t("trailBrightnessHelp"))
+            colorModePicker(title: L10n.t("trailColorMode"), mode: store.binding(\.trailColorMode))
+            colorModeExtras(
+                mode: store.model.trailColorMode,
+                startTitle: L10n.t("trailColor"),
+                endTitle: L10n.t("trailColorEnd"),
+                start: store.hexStringBinding(\.trailColor),
+                end: store.hexStringBinding(\.trailColorEnd),
+                palette: \.trailPalette,
+                defaultHex: store.model.trailColor,
+                hueSaturation: store.binding(\.trailHueSaturation),
+                hueValue: store.binding(\.trailHueValue),
+                hueStride: store.binding(\.trailHueStride)
+            )
+        }
+
+        Section(L10n.t("sectionGlow")) {
+            slider(
+                L10n.t("trailGlow"),
+                value: store.binding(\.trailBloomStrength),
+                range: FXSettings.trailBloomStrengthMin...FXSettings.trailBloomStrengthMax
+            )
+            .help(L10n.t("trailGlowHelp"))
+            slider(
+                L10n.t("bloomDiffusion"),
+                value: store.binding(\.bloomDiffusion),
+                range: FXSettings.bloomDiffusionMin...FXSettings.bloomDiffusionMax,
+                decimals: 1
+            )
+            .help(L10n.t("bloomDiffusionHelp"))
+            slider(
+                L10n.t("bloomStrength"),
+                value: store.binding(\.bloomStrength),
+                range: FXSettings.bloomStrengthMin...FXSettings.bloomStrengthMax
+            )
+            .help(L10n.t("bloomStrengthHelp"))
+            colorModePicker(title: L10n.t("glowColorSection"), mode: store.binding(\.glowColorMode))
+            colorModeExtras(
+                mode: store.model.glowColorMode,
+                startTitle: L10n.t("glowColor"),
+                endTitle: L10n.t("glowColorEnd"),
+                start: store.hexStringBinding(\.glowColor),
+                end: store.hexStringBinding(\.glowColorEnd),
+                palette: \.glowPalette,
+                defaultHex: store.model.glowColor,
+                hueSaturation: store.binding(\.glowHueSaturation),
+                hueValue: store.binding(\.glowHueValue),
+                hueStride: store.binding(\.glowHueStride)
+            )
+        }
+        .help(L10n.t("glowColorHelp"))
+    }
+
+    @ViewBuilder
+    private var particlesTabContent: some View {
+        Section(L10n.t("sectionParticles")) {
+            switchRow(
+                L10n.t("shardsOnlyWhenHolding"),
+                isOn: store.binding(\.shardsOnlyWhenHolding),
+                help: L10n.t("shardsOnlyWhenHoldingHelp")
+            )
+            slider(L10n.t("triangleScale"), value: store.binding(\.triangleScale), range: FXSettings.triangleScaleMin...FXSettings.triangleScaleMax)
+            slider(L10n.t("triangleOpacity"), value: store.binding(\.triangleOpacity), range: 0...1.0, decimals: 2)
+            slider(
+                L10n.t("partDuration"),
+                value: store.binding(\.clickShardLifetimeMs),
+                range: FXSettings.clickShardLifetimeMin...FXSettings.clickShardLifetimeMax,
+                decimals: 0
+            )
+            slider(
+                L10n.t("clickShardSpreadScale"),
+                value: store.binding(\.clickShardSpreadScale),
+                range: FXSettings.clickShardSpreadScaleMin...FXSettings.clickShardSpreadScaleMax
+            )
+            .help(L10n.t("clickShardSpreadScaleHelp"))
+        }
+
+        Section(L10n.t("sectionParticlesFlicker")) {
+            switchRow(
+                L10n.t("shardFlicker"),
+                isOn: store.binding(\.shardFlickerEnabled),
+                help: L10n.t("shardFlickerHelp")
+            )
+            if store.model.shardFlickerEnabled {
+                slider(
+                    L10n.t("shardFlickerDuration"),
+                    value: store.binding(\.shardFlickerDuration),
+                    range: EffectColoring.flickerDurationMin...EffectColoring.flickerDurationMax
+                )
+                .help(L10n.t("shardFlickerDurationHelp"))
+                slider(
+                    L10n.t("shardFlickerFrequency"),
+                    value: store.binding(\.shardFlickerFrequency),
+                    range: EffectColoring.flickerFrequencyMin...EffectColoring.flickerFrequencyMax,
+                    decimals: 0
+                )
+                .help(L10n.t("shardFlickerFrequencyHelp"))
+            }
+        }
+
+        Section(L10n.t("sectionParticlesColor")) {
+            Picker(L10n.t("particleColorMode"), selection: store.binding(\.particleColorMode)) {
+                Text(L10n.t("colorModeOriginal")).tag(ParticleColorMode.original.rawValue)
+                Text(L10n.t("colorModeSolid")).tag(ParticleColorMode.single.rawValue)
+                Text(L10n.t("colorModeGradient")).tag(ParticleColorMode.gradient.rawValue)
+                Text(L10n.t("colorModeRandom")).tag(ParticleColorMode.random.rawValue)
+                Text(L10n.t("colorModeRandomHue")).tag(ParticleColorMode.randomHue.rawValue)
+            }
+            if store.model.particleColorMode == ParticleColorMode.single.rawValue
+                || store.model.particleColorMode == ParticleColorMode.gradient.rawValue {
+                HexColorRow(title: L10n.t("particleColor"), hex: store.hexStringBinding(\.particleColor))
+            }
+            if store.model.particleColorMode == ParticleColorMode.gradient.rawValue {
+                HexColorRow(title: L10n.t("particleColorEnd"), hex: store.hexStringBinding(\.particleColorEnd))
+            }
+            if EffectColoring.isRandomMode(store.model.particleColorMode) {
+                randomPaletteEditor(palette: \.particlePalette, defaultHex: store.model.particleColor)
+            }
+            if EffectColoring.isRandomHueMode(store.model.particleColorMode) {
+                hueSliders(
+                    saturation: store.binding(\.particleHueSaturation),
+                    value: store.binding(\.particleHueValue)
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var typingTabContent: some View {
+        Section(L10n.t("sectionTypingEffect")) {
+            switchRow(
+                L10n.t("typingEffectEnabled"),
+                isOn: typingEnabledBinding,
+                help: L10n.t("typingEffectEnabledHelp")
+            )
+            if store.model.typingEffectEnabled {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(axTrusted ? Color.green : Color.orange)
+                        .frame(width: 8, height: 8)
+                    Text(axTrusted ? L10n.t("typingPermissionGranted") : L10n.t("typingPermissionRequired"))
+                        .font(.caption)
+                        .foregroundStyle(axTrusted ? .secondary : .primary)
+                    Spacer()
+                    if !axTrusted {
+                        Button(L10n.t("typingRequestPermission")) {
+                            TypingMonitor.requestAccessibilityPermission()
+                            axTrusted = TypingMonitor.isAccessibilityTrusted()
+                            if axTrusted {
+                                store.onTypingPermissionGranted?()
+                            } else {
+                                TypingMonitor.openAccessibilitySettings()
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                if !axTrusted {
+                    Text(L10n.t("typingPermissionStaleHint"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+
+        if store.model.typingEffectEnabled {
+            Section(L10n.t("sectionTypingCompat")) {
+                switchRow(
+                    L10n.t("typingCompatElectron"),
+                    isOn: store.binding(\.typingCompatElectron),
+                    help: L10n.t("typingCompatElectronHelp")
+                )
+                switchRow(
+                    L10n.t("typingEnhancedAXEnabled"),
+                    isOn: store.binding(\.typingEnhancedAXEnabled),
+                    help: L10n.t("typingEnhancedAXEnabledHelp")
+                )
+                if store.model.typingEnhancedAXEnabled {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Text(L10n.t("typingEnhancedAXApps"))
+                            Spacer()
+                            Button(L10n.t("resetEnhancedAXApps")) {
+                                store.resetTypingEnhancedAXApps()
+                            }
+                            .controlSize(.small)
+                            Button(L10n.t("addEnhancedAXApp")) {
+                                store.requestPickTypingEnhancedAXApps?()
+                            }
+                            .controlSize(.small)
+                        }
+                        AppListDropEditor(
+                            apps: store.model.typingEnhancedAXApps,
+                            emptyText: L10n.t("typingEnhancedAXAppsEmpty"),
+                            dropText: L10n.t("typingEnhancedAXAppsDrop"),
+                            removeLabel: L10n.t("removeDisabledApp"),
+                            onRemove: { store.removeTypingEnhancedAXApp(id: $0) },
+                            onDropURLs: { store.addTypingEnhancedAXApps(from: $0) }
+                        )
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+
+            Section(L10n.t("sectionTypingAppearance")) {
+                Picker(L10n.t("typingPopMode"), selection: store.binding(\.typingPopMode)) {
+                    Text(L10n.t("typingPopModeBurst")).tag(TypingPopMode.burst.rawValue)
+                    Text(L10n.t("typingPopModeSingle")).tag(TypingPopMode.single.rawValue)
+                }
+                switchRow(L10n.t("typingParticlesEnabled"), isOn: store.binding(\.typingParticlesEnabled))
+                Picker(L10n.t("typingFont"), selection: store.binding(\.typingFontName)) {
+                    Text(L10n.t("typingFontSystem")).tag(TypingFontPreset.system.rawValue)
+                    Text(L10n.t("typingFontMonospaced")).tag(TypingFontPreset.monospaced.rawValue)
+                    Text(L10n.t("typingFontRounded")).tag(TypingFontPreset.rounded.rawValue)
+                    Text(L10n.t("typingFontSerif")).tag(TypingFontPreset.serif.rawValue)
+                    Divider()
+                    ForEach(TypingFontPreset.availableFontFamilies, id: \.self) { family in
+                        Text(family).tag(family)
+                    }
+                }
+                Picker(L10n.t("typingFontStyle"), selection: store.binding(\.typingFontStyle)) {
+                    Text(L10n.t("typingFontStyleRegular")).tag(TypingFontStyle.regular.rawValue)
+                    Text(L10n.t("typingFontStyleBold")).tag(TypingFontStyle.bold.rawValue)
+                    Text(L10n.t("typingFontStyleItalic")).tag(TypingFontStyle.italic.rawValue)
+                    Text(L10n.t("typingFontStyleBoldItalic")).tag(TypingFontStyle.boldItalic.rawValue)
+                }
+                slider(
+                    L10n.t("typingFontSize"),
+                    value: store.binding(\.typingFontSize),
+                    range: FXSettings.typingFontSizeMin...FXSettings.typingFontSizeMax,
+                    decimals: 0
+                )
+                slider(
+                    L10n.t("typingOpacity"),
+                    value: store.binding(\.typingOpacity),
+                    range: 0...1.0
+                )
+                slider(
+                    L10n.t("typingDuration"),
+                    value: store.binding(\.typingLifetimeMs),
+                    range: FXSettings.typingLifetimeMin...FXSettings.typingLifetimeMax,
+                    decimals: 0
+                )
+                if store.model.typingPopMode == TypingPopMode.burst.rawValue {
+                    slider(
+                        L10n.t("typingBurstCount"),
+                        value: intSliderBinding(
+                            \.typingBurstCount,
+                            range: FXSettings.typingBurstCountMin...FXSettings.typingBurstCountMax
+                        ),
+                        range: Float(FXSettings.typingBurstCountMin)...Float(FXSettings.typingBurstCountMax),
+                        decimals: 0
+                    )
+                    slider(
+                        L10n.t("typingSpreadScale"),
+                        value: store.binding(\.typingSpreadScale),
+                        range: FXSettings.clickShardSpreadScaleMin...FXSettings.clickShardSpreadScaleMax
+                    )
+                } else {
+                    slider(
+                        L10n.t("typingPopDistance"),
+                        value: store.binding(\.typingPopDistance),
+                        range: FXSettings.typingPopDistanceMin...FXSettings.typingPopDistanceMax,
+                        decimals: 0
+                    )
+                }
+                slider(
+                    L10n.t("typingCaretOffsetY"),
+                    value: store.binding(\.typingCaretOffsetY),
+                    range: FXSettings.typingCaretOffsetYMin...FXSettings.typingCaretOffsetYMax
+                )
+                .help(L10n.t("typingCaretOffsetYHelp"))
+                switchRow(L10n.t("typingFlicker"), isOn: store.binding(\.typingFlickerEnabled))
+                if store.model.typingFlickerEnabled {
+                    slider(
+                        L10n.t("typingFlickerDuration"),
+                        value: store.binding(\.typingFlickerDuration),
+                        range: EffectColoring.flickerDurationMin...EffectColoring.flickerDurationMax
+                    )
+                    slider(
+                        L10n.t("typingFlickerFrequency"),
+                        value: store.binding(\.typingFlickerFrequency),
+                        range: EffectColoring.flickerFrequencyMin...EffectColoring.flickerFrequencyMax,
+                        decimals: 0
+                    )
+                }
+                colorModePicker(title: L10n.t("typingColorMode"), mode: store.binding(\.typingColorMode))
+                colorModeExtras(
+                    mode: store.model.typingColorMode,
+                    startTitle: L10n.t("typingColor"),
+                    endTitle: L10n.t("typingColorEnd"),
+                    start: store.hexStringBinding(\.typingColor),
+                    end: store.hexStringBinding(\.typingColorEnd),
+                    palette: \.typingPalette,
+                    defaultHex: store.model.typingColor,
+                    hueSaturation: store.binding(\.typingHueSaturation),
+                    hueValue: store.binding(\.typingHueValue)
+                )
+            }
+
+            Section(L10n.t("sectionTypingExtras")) {
+                switchRow(L10n.t("typingDiskEnabled"), isOn: store.binding(\.typingDiskEnabled))
+                if store.model.typingDiskEnabled {
+                    slider(
+                        L10n.t("typingDiskScale"),
+                        value: store.binding(\.typingDiskScale),
+                        range: FXSettings.clickScaleMin...FXSettings.clickScaleMax
+                    )
+                    slider(
+                        L10n.t("typingDiskOpacity"),
+                        value: store.binding(\.typingDiskOpacity),
+                        range: 0...1.0
+                    )
+                    slider(
+                        L10n.t("typingDiskDuration"),
+                        value: store.binding(\.typingDiskLifetimeMs),
+                        range: FXSettings.diskLifetimeMin...FXSettings.diskLifetimeMax,
+                        decimals: 0
+                    )
+                    colorModePicker(title: L10n.t("typingDiskColorMode"), mode: store.binding(\.typingDiskColorMode))
+                    colorModeExtras(
+                        mode: store.model.typingDiskColorMode,
+                        startTitle: L10n.t("typingDiskColor"),
+                        endTitle: L10n.t("typingDiskColorEnd"),
+                        start: store.hexStringBinding(\.typingDiskColor),
+                        end: store.hexStringBinding(\.typingDiskColorEnd),
+                        palette: \.typingDiskPalette,
+                        defaultHex: store.model.typingDiskColor,
+                        hueSaturation: store.binding(\.typingDiskHueSaturation),
+                        hueValue: store.binding(\.typingDiskHueValue)
+                    )
+                }
+                switchRow(L10n.t("typingRingEnabled"), isOn: store.binding(\.typingRingEnabled))
+                if store.model.typingRingEnabled {
+                    slider(
+                        L10n.t("typingRingScale"),
+                        value: store.binding(\.typingRingScale),
+                        range: FXSettings.clickScaleMin...FXSettings.clickScaleMax
+                    )
+                    slider(
+                        L10n.t("typingRingDuration"),
+                        value: store.binding(\.typingRingLifetimeMs),
+                        range: FXSettings.ringLifetimeMin...FXSettings.ringLifetimeMax,
+                        decimals: 0
+                    )
+                    colorModePicker(title: L10n.t("typingRingColorMode"), mode: store.binding(\.typingRingColorMode))
+                    colorModeExtras(
+                        mode: store.model.typingRingColorMode,
+                        startTitle: L10n.t("typingRingColor"),
+                        endTitle: L10n.t("typingRingColorEnd"),
+                        start: store.hexStringBinding(\.typingRingColor),
+                        end: store.hexStringBinding(\.typingRingColorEnd),
+                        palette: \.typingRingPalette,
+                        defaultHex: store.model.typingRingColor,
+                        hueSaturation: store.binding(\.typingRingHueSaturation),
+                        hueValue: store.binding(\.typingRingHueValue)
+                    )
+                }
+            }
+        }
+    }
+
+    private func intSliderBinding(
+        _ keyPath: WritableKeyPath<FXSettings, Int>,
+        range: ClosedRange<Int>
+    ) -> Binding<Float> {
+        Binding(
+            get: { Float(store.model[keyPath: keyPath]) },
+            set: { newValue in
+                let rounded = Int(newValue.rounded())
+                store.binding(keyPath).wrappedValue = min(max(rounded, range.lowerBound), range.upperBound)
+            }
+        )
+    }
+
+    private var typingEnabledBinding: Binding<Bool> {
+        Binding(
+            get: { store.model.typingEffectEnabled },
+            set: { newValue in
+                let wasOff = !store.model.typingEffectEnabled
+                store.binding(\.typingEffectEnabled).wrappedValue = newValue
+                axTrusted = TypingMonitor.isAccessibilityTrusted()
+                if wasOff && newValue && !axTrusted {
+                    TypingMonitor.requestAccessibilityPermission()
+                    axTrusted = TypingMonitor.isAccessibilityTrusted()
+                }
+            }
+        )
     }
 
     private var updateBusy: Bool {
@@ -479,22 +907,6 @@ struct SettingsPanelView: View {
                 .controlSize(.small)
             }
         }
-    }
-
-    private var disabledAppsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(L10n.t("disabledApps"))
-                    .help(L10n.t("disabledAppsHelp"))
-                Spacer()
-                Button(L10n.t("addDisabledApp")) {
-                    store.requestPickDisabledApps?()
-                }
-                .controlSize(.small)
-            }
-            DisabledAppsDropList(store: store)
-        }
-        .padding(.vertical, 4)
     }
 
     private func slider(
@@ -682,33 +1094,46 @@ struct SettingsPanelView: View {
     }
 }
 
-private struct DisabledAppsDropList: View {
-    @ObservedObject var store: SettingsStore
+private struct AppListDropEditor: View {
+    let apps: [DisabledApp]
+    let emptyText: String
+    let dropText: String
+    let removeLabel: String
+    let onRemove: (String) -> Void
+    let onDropURLs: ([URL]) -> Void
+
     @State private var dropTargeted = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if store.model.disabledApps.isEmpty {
-                Text(L10n.t("disabledAppsEmpty"))
+            if apps.isEmpty {
+                Text(emptyText)
                     .font(.caption)
                     .foregroundColor(.secondary)
             } else {
-                ForEach(store.model.disabledApps) { app in
+                ForEach(apps) { app in
                     HStack(spacing: 8) {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
+                        Image(nsImage: Self.appIcon(for: app))
                             .resizable()
                             .frame(width: 16, height: 16)
                         Text(app.displayName)
                             .lineLimit(1)
+                        if !app.bundleIdentifier.isEmpty {
+                            Text(app.bundleIdentifier)
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                         Spacer()
-                        Button(L10n.t("removeDisabledApp")) {
-                            store.removeDisabledApp(id: app.id)
+                        Button(removeLabel) {
+                            onRemove(app.id)
                         }
                         .controlSize(.mini)
                     }
                 }
             }
-            Text(L10n.t("disabledAppsDrop"))
+            Text(dropText)
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
@@ -721,6 +1146,23 @@ private struct DisabledAppsDropList: View {
         .onDrop(of: [.fileURL, .application], isTargeted: $dropTargeted, perform: ingestDrop)
     }
 
+    private static func appIcon(for app: DisabledApp) -> NSImage {
+        let resolvedURL: URL? = {
+            if !app.bundleIdentifier.isEmpty,
+               let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleIdentifier) {
+                return url
+            }
+            if !app.path.isEmpty, FileManager.default.fileExists(atPath: app.path) {
+                return URL(fileURLWithPath: app.path)
+            }
+            return nil
+        }()
+        if let resolvedURL {
+            return NSWorkspace.shared.icon(forFile: resolvedURL.path)
+        }
+        return NSImage(systemSymbolName: "app", accessibilityDescription: nil) ?? NSImage()
+    }
+
     private func ingestDrop(_ providers: [NSItemProvider]) -> Bool {
         var accepted = false
         for provider in providers {
@@ -729,7 +1171,7 @@ private struct DisabledAppsDropList: View {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url else { return }
                     DispatchQueue.main.async {
-                        store.addDisabledApps(from: [url])
+                        onDropURLs([url])
                     }
                 }
                 continue
@@ -739,7 +1181,7 @@ private struct DisabledAppsDropList: View {
                 provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
                     guard let url = DisabledAppResolver.url(fromDropItem: item) else { return }
                     DispatchQueue.main.async {
-                        store.addDisabledApps(from: [url])
+                        onDropURLs([url])
                     }
                 }
             }
@@ -1082,50 +1524,13 @@ private final class KeyHostingView<Content: View>: NSHostingView<Content> {
     }
 }
 
-/// Glass fills the whole window (including the transparent title bar).
-/// Grouped Form still draws and scrolls into a title-bar safe area, so
-/// this container keeps the hosting view in `contentLayoutRect` only.
-private final class TitleSafeContainer: NSView {
-    let hosted: NSView
-
-    init(hosted: NSView) {
-        self.hosted = hosted
-        super.init(frame: .zero)
-        clipsToBounds = true
-        addSubview(hosted)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        needsLayout = true
-    }
-
-    override func layout() {
-        super.layout()
-        hosted.frame = contentFrame
-    }
-
-    private var contentFrame: NSRect {
-        guard let window else { return bounds }
-        let layout = convert(window.contentLayoutRect, from: nil)
-        guard !layout.isNull, !layout.isInfinite else { return bounds }
-        let clipped = bounds.intersection(layout)
-        guard !clipped.isNull, clipped.width >= 1, clipped.height >= 1 else { return bounds }
-        return clipped
-    }
-}
-
-/// Hosts the SwiftUI panel in a titled NSPanel. `NSGlassEffectView` fills
-/// the window, including under a transparent title bar, so the chrome is
-/// glass. The Form is laid out only in `contentLayoutRect` and does not
-/// draw under the traffic lights. No extra title-bar mask. The panel
-/// stays at normal window level and is non-activating so the global
-/// mouse monitor keeps feeding the overlay.
+/// Hosts the SwiftUI panel in a standard full-size-content titled NSPanel using
+/// SwiftUI's native `NavigationSplitView` so macOS 26/27 renders Liquid Glass
+/// chrome without manual titlebar or glass wrappers. The panel stays at normal
+/// window level and is non-activating so the global mouse monitor stays live.
 final class SettingsPanelController: NSObject {
-    private static let minPanelWidth: CGFloat = 440
-    private static let defaultPanelHeight: CGFloat = 640
+    private static let defaultPanelWidth: CGFloat = 700
+    private static let defaultPanelHeight: CGFloat = 560
 
     private let store: SettingsStore
     private let updates: UpdateManager
@@ -1142,6 +1547,9 @@ final class SettingsPanelController: NSObject {
         store.requestPickDisabledApps = { [weak self] in
             self?.pickDisabledApps()
         }
+        store.requestPickTypingEnhancedAXApps = { [weak self] in
+            self?.pickTypingEnhancedAXApps()
+        }
     }
 
     deinit {
@@ -1155,9 +1563,11 @@ final class SettingsPanelController: NSObject {
             return panel
         }
         let hosting = KeyHostingView(rootView: SettingsPanelView(store: store, updates: updates))
-        let container = TitleSafeContainer(hosted: hosting)
-        let size = NSSize(width: Self.minPanelWidth, height: Self.defaultPanelHeight)
+        hosting.sizingOptions = []
+        let size = NSSize(width: Self.defaultPanelWidth, height: Self.defaultPanelHeight)
         let contentRect = NSRect(x: 0, y: 0, width: size.width, height: size.height)
+        hosting.frame = contentRect
+        hosting.autoresizingMask = [.width, .height]
 
         let panel = SettingsKeyPanel(
             contentRect: contentRect,
@@ -1165,12 +1575,13 @@ final class SettingsPanelController: NSObject {
             backing: .buffered,
             defer: false
         )
-        panel.title = L10n.t("panelTitle")
-        panel.titlebarAppearsTransparent = true
+        let toolbar = NSToolbar(identifier: "BaClickSettingsToolbar")
+        panel.toolbar = toolbar
+        panel.toolbarStyle = .unifiedCompact
+        panel.titleVisibility = .visible
         panel.titlebarSeparatorStyle = .none
-        panel.isMovableByWindowBackground = true
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
+        panel.title = L10n.t("panelTitle")
+        panel.isMovableByWindowBackground = false
         panel.hasShadow = true
         panel.isFloatingPanel = false
         panel.becomesKeyOnlyIfNeeded = false
@@ -1178,30 +1589,8 @@ final class SettingsPanelController: NSObject {
         panel.level = .normal
         panel.collectionBehavior = [.moveToActiveSpace]
         panel.isReleasedWhenClosed = false
-        panel.minSize = NSSize(width: 400, height: 360)
-
-        // Glass fills the window, including the transparent title bar.
-        // The container keeps SwiftUI in contentLayoutRect so the Form
-        // cannot draw or scroll under the traffic lights.
-        container.frame = contentRect
-        container.autoresizingMask = [.width, .height]
-
-        let root: NSView
-        if let glass = Self.makeGlassEffectView(frame: contentRect, content: container) {
-            root = glass
-        } else {
-            let visual = NSVisualEffectView(frame: contentRect)
-            visual.material = .underWindowBackground
-            visual.blendingMode = .behindWindow
-            visual.state = .active
-            visual.isEmphasized = true
-            visual.autoresizingMask = [.width, .height]
-            container.frame = visual.bounds
-            visual.addSubview(container)
-            root = visual
-        }
-
-        panel.contentView = root
+        panel.minSize = NSSize(width: 620, height: 460)
+        panel.contentView = hosting
         self.panel = panel
 
         // Local monitor: a non-activating accessory panel does not always
@@ -1224,41 +1613,18 @@ final class SettingsPanelController: NSObject {
         return panel
     }
 
-    /// Creates the native `NSGlassEffectView` via runtime lookup so this builds
-    /// against SDKs that don't declare it (e.g. CommandLineTools) yet. Returns
-    /// nil on macOS < 26 or if the class is missing — callers fall back.
-    private static func makeGlassEffectView(
-        frame: NSRect,
-        content: NSView
-    ) -> NSView? {
-        guard #available(macOS 26.0, *),
-              let cls = NSClassFromString("NSGlassEffectView") as? NSView.Type else {
-            return nil
-        }
-        let glass = cls.init(frame: frame)
-        glass.autoresizingMask = [.width, .height]
-        if glass.responds(to: Selector(("setContentView:"))) {
-            glass.setValue(content, forKey: "contentView")
-        }
-        // NOTE: do NOT enable effectIsInteractive (interactive glass) here — it
-        // re-renders continuously based on interaction/content changes, and
-        // with the fullscreen effect overlay animating above the panel it
-        // caused visible stutter. Static glass is smooth.
-        return glass
-    }
-
     var isVisible: Bool { panel?.isVisible ?? false }
 
     func show() {
         let panel = ensurePanel()
         // Place just below the menu bar, near the top-right (where the status
-        // item lives), on the current screen.
+        // item lives), clamped onto the active screen.
         let screen = panel.screen ?? NSScreen.main
         if let frame = screen?.visibleFrame {
             let size = panel.frame.size
             panel.setFrameTopLeftPoint(NSPoint(
-                x: frame.maxX - size.width - 8,
-                y: frame.maxY + 4
+                x: max(frame.minX + 8, frame.maxX - size.width - 8),
+                y: frame.maxY - 8
             ))
         }
         if panel.isMiniaturized {
@@ -1283,16 +1649,28 @@ final class SettingsPanelController: NSObject {
     /// File picker only. Does not call `NSApp.activate`, so global mouse
     /// monitoring keeps running. The settings panel may become key.
     private func pickDisabledApps() {
+        pickApplications(message: L10n.t("addDisabledApp")) { [weak self] urls in
+            self?.store.addDisabledApps(from: urls)
+        }
+    }
+
+    private func pickTypingEnhancedAXApps() {
+        pickApplications(message: L10n.t("addEnhancedAXApp")) { [weak self] urls in
+            self?.store.addTypingEnhancedAXApps(from: urls)
+        }
+    }
+
+    private func pickApplications(message: String, completion: @escaping ([URL]) -> Void) {
         let open = NSOpenPanel()
         open.canChooseFiles = true
         open.canChooseDirectories = false
         open.allowsMultipleSelection = true
         open.allowedContentTypes = [.application]
         open.treatsFilePackagesAsDirectories = false
-        open.message = L10n.t("addDisabledApp")
-        let handler: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+        open.message = message
+        let handler: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK else { return }
-            self?.store.addDisabledApps(from: open.urls)
+            completion(open.urls)
         }
         if let panel {
             open.beginSheetModal(for: panel, completionHandler: handler)

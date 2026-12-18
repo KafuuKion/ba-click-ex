@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var window: NSWindow?
     private var overlayView: TransparentMTKView?
     private var mouseMonitor: MouseMonitor?
+    private var typingMonitor: TypingMonitor?
     private var renderer: Renderer?
     private var statusLabel: NSTextField?
     private var statusTimer: Timer?
@@ -177,6 +178,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             self.applyCurrentSettings()
         }
+        store.onTypingPermissionGranted = { [weak self] in
+            guard let self else { return }
+            self.typingMonitor?.restart()
+            self.syncTypingMonitor()
+        }
 
         // Battery saver: re-evaluate effects whenever AC/battery state changes.
         powerMonitor.onPowerStateChanged = { [weak self] in
@@ -252,6 +258,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.startRenderTimer()
                 self.reapplyTransparency()
                 self.overlays.forEach { $0.window.orderFrontRegardless() }
+                if self.cachedSettings.typingEffectEnabled {
+                    self.typingMonitor?.refreshPermissionIfNeeded()
+                    if self.acceptsEffectInput {
+                        self.typingMonitor?.prepareFrontmostApp()
+                    }
+                }
             }
         }
         self.spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -274,15 +286,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             queue: .main,
             using: recover
         )
-        // Every time another app becomes frontmost (including entering
-        // fullscreen), re-assert the overlay above it. Fullscreen apps take
-        // over a Space; the .fullScreenAuxiliary overlay needs to re-order
-        // onto that Space or it stays hidden behind the fullscreen content.
+        // Lightweight app-activation handler: switching apps does NOT need to
+        // resize/redisplay/reorder overlays or spin up the display link, which
+        // would stall WindowServer during heavy GPU load. Only recheck
+        // fullscreen hiding and warm up AX for the newly frontmost app.
+        let handleAppActivation: (Notification) -> Void = { [weak self] _ in
+            guard let self else { return }
+            DispatchQueue.main.async {
+                guard !self.screenshotUIMonitor.isActive else { return }
+                self.updateFullscreenState()
+                if self.cachedSettings.typingEffectEnabled {
+                    self.typingMonitor?.refreshPermissionIfNeeded()
+                    if self.acceptsEffectInput {
+                        self.typingMonitor?.prepareFrontmostApp()
+                    }
+                }
+            }
+        }
+        // Only Space switches and display changes (actually changing the surface)
+        // need full overlay geometry + order recovery.
         _ = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
             queue: .main,
-            using: recover
+            using: handleAppActivation
         )
 
         // Debug HUD: hidden by default; enable with BA_SHOW_HUD=1. The 0.5s
@@ -351,6 +378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         monitor.start(motionWakeMode: desiredIdleMotionWakeMode())
         mouseMonitor = monitor
+        syncTypingMonitor()
 
         // BA_CLICK_LOOP=1 auto-spawns a click at screen center every 0.9s so
         // the click animation (disk -> arcs -> shrink) can be inspected in
@@ -427,6 +455,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         view.layer?.isOpaque = false
         view.layer?.backgroundColor = NSColor.clear.cgColor
+        if let metalLayer = view.layer as? CAMetalLayer {
+            // Cap swapchain depth at 2 drawables so WindowServer doesn't queue
+            // stale top-layer overlay frames during heavy GPU load.
+            metalLayer.maximumDrawableCount = 2
+        }
         view.framebufferOnly = true
         view.colorPixelFormat = .bgra8Unorm
         view.preferredFramesPerSecond = 60
@@ -447,6 +480,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         overlays.forEach { $0.renderer.applySettings(cachedSettings) }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        typingMonitor?.stop()
+        mouseMonitor?.stop()
+    }
+
     /// Feed a click (global point) to the overlay that owns that display.
     private func addClick(at globalPoint: NSPoint, button: ClickButton = .left) {
         // While the overlays are intentionally off screen, clicks belong to
@@ -457,6 +495,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         store.registerClick()
         guard let routed = overlay(containing: globalPoint) else { return }
         routed.overlay.renderer.particleSystem.addClick(at: routed.localPoint, button: button)
+    }
+
+    private func addKeystroke(at anchor: CaretAnchor, text: String) {
+        guard acceptsEffectInput, cachedSettings.typingEffectEnabled else { return }
+        let adjustedPoint = CaretLocator.applyVerticalOffset(
+            to: anchor,
+            offsetMultiplier: cachedSettings.typingCaretOffsetY
+        )
+        guard let routed = overlay(containing: adjustedPoint) else { return }
+        routed.overlay.renderer.particleSystem.addKeystroke(at: routed.localPoint, text: text)
     }
 
     private func heldClickButton() -> ClickButton? {
@@ -499,6 +547,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !overlays.isEmpty else { return }
         if hidden {
             stopRenderTimer()
+            typingMonitor?.stop()
             lastSampledMouseLocation = nil
             // Clicks made while the UI is up belong to the UI, not the effect.
             // Drop everything queued so nothing replays on restore.
@@ -529,6 +578,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastSampledMouseLocation = NSEvent.mouseLocation
         startRenderTimer()
         syncMotionWakeMonitor()
+        syncTypingMonitor()
         for overlay in overlays {
             overlay.window.orderFrontRegardless()
         }
@@ -576,9 +626,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for (overlay, screen) in zip(overlays, screens) {
             let frame = screen.frame
             overlay.screenFrame = frame
-            overlay.window.setFrame(frame, display: true)
-            overlay.view.frame = NSRect(origin: .zero, size: frame.size)
-            overlay.view.bounds = NSRect(origin: .zero, size: frame.size)
+            if !overlay.window.frame.equalTo(frame) {
+                overlay.window.setFrame(frame, display: false)
+            }
+            if !overlay.view.frame.size.equalTo(frame.size) || overlay.view.bounds.size != frame.size {
+                overlay.view.frame = NSRect(origin: .zero, size: frame.size)
+                overlay.view.bounds = NSRect(origin: .zero, size: frame.size)
+            }
         }
         overlayScreenFrames = overlays.map(\.screenFrame)
         if let first = overlays.first {
@@ -644,6 +698,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             overlays.forEach { $0.renderer.particleSystem.clear() }
         }
         syncMotionWakeMonitor()
+        syncTypingMonitor()
     }
 
     private func listedAppsAreRunning() -> Bool {
@@ -696,6 +751,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func syncMotionWakeMonitor() {
         mouseMonitor?.setMotionWakeMode(desiredIdleMotionWakeMode())
+    }
+
+    private func syncTypingMonitor() {
+        if acceptsEffectInput && cachedSettings.typingEffectEnabled {
+            let monitor = typingMonitor ?? TypingMonitor()
+            if monitor.onKeystroke == nil {
+                monitor.onKeystroke = { [weak self] anchor, text in
+                    guard let self, self.acceptsEffectInput, self.cachedSettings.typingEffectEnabled else { return }
+                    self.startRenderTimer()
+                    self.addKeystroke(at: anchor, text: text)
+                }
+            }
+            typingMonitor = monitor
+            monitor.compatOptions = TypingCompatOptions(
+                electronManualAX: cachedSettings.typingCompatElectron,
+                enhancedAXEnabled: cachedSettings.typingEnhancedAXEnabled,
+                enhancedAXApps: cachedSettings.typingEnhancedAXApps
+            )
+            monitor.start()
+            monitor.prepareFrontmostApp()
+        } else {
+            typingMonitor?.stop()
+        }
     }
 
     private func startRenderTimer() {
@@ -922,6 +1000,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if fullscreen {
             fullscreenHidden = true
             stopRenderTimer()
+            typingMonitor?.stop()
             lastSampledMouseLocation = nil
             // Drop queued clicks/trails: they were made while the effect was
             // intentionally invisible and must not replay on the way out.
@@ -937,6 +1016,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lastSampledMouseLocation = NSEvent.mouseLocation
             startRenderTimer()
             syncMotionWakeMonitor()
+            syncTypingMonitor()
             overlays.forEach {
                 $0.window.alphaValue = 1
                 $0.window.level = Self.overlayWindowLevel

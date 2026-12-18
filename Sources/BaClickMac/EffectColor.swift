@@ -15,6 +15,8 @@ enum ColorHex {
     static let defaultRingEnd = "#4CA7FF"
     static let defaultParticle = "#5FC5FF"
     static let defaultParticleEnd = "#3D64FF"
+    static let defaultTyping = defaultParticle
+    static let defaultTypingEnd = defaultParticleEnd
 
     /// `#RGB` / `#RRGGBB` / `RGB` / `RRGGBB`, case-insensitive. Returns `#RRGGBB`.
     static func normalize(_ hex: String) -> String? {
@@ -290,6 +292,27 @@ struct ColorConfiguration: Codable, Equatable {
     var particleHueSaturation: Float = FXSettings.defaultHueSaturation
     var particleHueValue: Float = FXSettings.defaultHueValue
 
+    var typingColorMode: String = FXSettings.defaultTypingColorMode
+    var typingColor: String = FXSettings.defaultTypingColor
+    var typingColorEnd: String = FXSettings.defaultTypingColorEnd
+    var typingPalette: [WeightedColor] = FXSettings.defaultTypingPalette
+    var typingHueSaturation: Float = FXSettings.defaultHueSaturation
+    var typingHueValue: Float = FXSettings.defaultHueValue
+
+    var typingDiskColorMode: String = FXSettings.defaultDiskColorMode
+    var typingDiskColor: String = FXSettings.defaultDiskColor
+    var typingDiskColorEnd: String = FXSettings.defaultDiskColorEnd
+    var typingDiskPalette: [WeightedColor] = FXSettings.defaultDiskPalette
+    var typingDiskHueSaturation: Float = FXSettings.defaultHueSaturation
+    var typingDiskHueValue: Float = FXSettings.defaultHueValue
+
+    var typingRingColorMode: String = FXSettings.defaultRingColorMode
+    var typingRingColor: String = FXSettings.defaultRingColor
+    var typingRingColorEnd: String = FXSettings.defaultRingColorEnd
+    var typingRingPalette: [WeightedColor] = FXSettings.defaultRingPalette
+    var typingRingHueSaturation: Float = FXSettings.defaultHueSaturation
+    var typingRingHueValue: Float = FXSettings.defaultHueValue
+
     var rightClickColor: ClickButtonColorConfig = FXSettings.defaultRightClickColor
     var middleClickColor: ClickButtonColorConfig = FXSettings.defaultMiddleClickColor
 
@@ -339,6 +362,27 @@ struct ColorConfiguration: Codable, Equatable {
         particlePalette = try c.decodeIfPresent([WeightedColor].self, forKey: .particlePalette) ?? FXSettings.defaultParticlePalette
         particleHueSaturation = try c.decodeIfPresent(Float.self, forKey: .particleHueSaturation) ?? FXSettings.defaultHueSaturation
         particleHueValue = try c.decodeIfPresent(Float.self, forKey: .particleHueValue) ?? FXSettings.defaultHueValue
+
+        typingColorMode = try c.decodeIfPresent(String.self, forKey: .typingColorMode) ?? FXSettings.defaultTypingColorMode
+        typingColor = try c.decodeIfPresent(String.self, forKey: .typingColor) ?? FXSettings.defaultTypingColor
+        typingColorEnd = try c.decodeIfPresent(String.self, forKey: .typingColorEnd) ?? FXSettings.defaultTypingColorEnd
+        typingPalette = try c.decodeIfPresent([WeightedColor].self, forKey: .typingPalette) ?? FXSettings.defaultTypingPalette
+        typingHueSaturation = try c.decodeIfPresent(Float.self, forKey: .typingHueSaturation) ?? FXSettings.defaultHueSaturation
+        typingHueValue = try c.decodeIfPresent(Float.self, forKey: .typingHueValue) ?? FXSettings.defaultHueValue
+
+        typingDiskColorMode = try c.decodeIfPresent(String.self, forKey: .typingDiskColorMode) ?? FXSettings.defaultDiskColorMode
+        typingDiskColor = try c.decodeIfPresent(String.self, forKey: .typingDiskColor) ?? FXSettings.defaultDiskColor
+        typingDiskColorEnd = try c.decodeIfPresent(String.self, forKey: .typingDiskColorEnd) ?? FXSettings.defaultDiskColorEnd
+        typingDiskPalette = try c.decodeIfPresent([WeightedColor].self, forKey: .typingDiskPalette) ?? FXSettings.defaultDiskPalette
+        typingDiskHueSaturation = try c.decodeIfPresent(Float.self, forKey: .typingDiskHueSaturation) ?? FXSettings.defaultHueSaturation
+        typingDiskHueValue = try c.decodeIfPresent(Float.self, forKey: .typingDiskHueValue) ?? FXSettings.defaultHueValue
+
+        typingRingColorMode = try c.decodeIfPresent(String.self, forKey: .typingRingColorMode) ?? FXSettings.defaultRingColorMode
+        typingRingColor = try c.decodeIfPresent(String.self, forKey: .typingRingColor) ?? FXSettings.defaultRingColor
+        typingRingColorEnd = try c.decodeIfPresent(String.self, forKey: .typingRingColorEnd) ?? FXSettings.defaultRingColorEnd
+        typingRingPalette = try c.decodeIfPresent([WeightedColor].self, forKey: .typingRingPalette) ?? FXSettings.defaultRingPalette
+        typingRingHueSaturation = try c.decodeIfPresent(Float.self, forKey: .typingRingHueSaturation) ?? FXSettings.defaultHueSaturation
+        typingRingHueValue = try c.decodeIfPresent(Float.self, forKey: .typingRingHueValue) ?? FXSettings.defaultHueValue
 
         rightClickColor = try c.decodeIfPresent(ClickButtonColorConfig.self, forKey: .rightClickColor) ?? FXSettings.defaultRightClickColor
         middleClickColor = try c.decodeIfPresent(ClickButtonColorConfig.self, forKey: .middleClickColor) ?? FXSettings.defaultMiddleClickColor
@@ -390,6 +434,27 @@ struct ColorConfiguration: Codable, Equatable {
         config.particleHueSaturation = settings.particleHueSaturation
         config.particleHueValue = settings.particleHueValue
 
+        config.typingColorMode = settings.typingColorMode
+        config.typingColor = settings.typingColor
+        config.typingColorEnd = settings.typingColorEnd
+        config.typingPalette = settings.typingPalette
+        config.typingHueSaturation = settings.typingHueSaturation
+        config.typingHueValue = settings.typingHueValue
+
+        config.typingDiskColorMode = settings.typingDiskColorMode
+        config.typingDiskColor = settings.typingDiskColor
+        config.typingDiskColorEnd = settings.typingDiskColorEnd
+        config.typingDiskPalette = settings.typingDiskPalette
+        config.typingDiskHueSaturation = settings.typingDiskHueSaturation
+        config.typingDiskHueValue = settings.typingDiskHueValue
+
+        config.typingRingColorMode = settings.typingRingColorMode
+        config.typingRingColor = settings.typingRingColor
+        config.typingRingColorEnd = settings.typingRingColorEnd
+        config.typingRingPalette = settings.typingRingPalette
+        config.typingRingHueSaturation = settings.typingRingHueSaturation
+        config.typingRingHueValue = settings.typingRingHueValue
+
         config.rightClickColor = settings.rightClickColor
         config.middleClickColor = settings.middleClickColor
 
@@ -436,6 +501,27 @@ struct ColorConfiguration: Codable, Equatable {
         settings.particlePalette = particlePalette
         settings.particleHueSaturation = particleHueSaturation
         settings.particleHueValue = particleHueValue
+
+        settings.typingColorMode = typingColorMode
+        settings.typingColor = typingColor
+        settings.typingColorEnd = typingColorEnd
+        settings.typingPalette = typingPalette
+        settings.typingHueSaturation = typingHueSaturation
+        settings.typingHueValue = typingHueValue
+
+        settings.typingDiskColorMode = typingDiskColorMode
+        settings.typingDiskColor = typingDiskColor
+        settings.typingDiskColorEnd = typingDiskColorEnd
+        settings.typingDiskPalette = typingDiskPalette
+        settings.typingDiskHueSaturation = typingDiskHueSaturation
+        settings.typingDiskHueValue = typingDiskHueValue
+
+        settings.typingRingColorMode = typingRingColorMode
+        settings.typingRingColor = typingRingColor
+        settings.typingRingColorEnd = typingRingColorEnd
+        settings.typingRingPalette = typingRingPalette
+        settings.typingRingHueSaturation = typingRingHueSaturation
+        settings.typingRingHueValue = typingRingHueValue
 
         settings.rightClickColor = rightClickColor
         settings.middleClickColor = middleClickColor

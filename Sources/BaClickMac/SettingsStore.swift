@@ -38,6 +38,13 @@ final class SettingsStore: ObservableObject {
     /// Presented by the settings panel controller. Tests leave this nil.
     var requestPickDisabledApps: (() -> Void)?
 
+    /// Presented by the settings panel controller. Tests leave this nil.
+    var requestPickTypingEnhancedAXApps: (() -> Void)?
+
+    /// Called when Accessibility permission transitions from denied to granted
+    /// while the settings panel is watching so the key monitor restarts live.
+    var onTypingPermissionGranted: (() -> Void)?
+
     private var persistTimer: Timer?
 
     init() {
@@ -178,20 +185,41 @@ final class SettingsStore: ObservableObject {
     }
 
     func addDisabledApps(from urls: [URL]) {
+        appendApps(from: urls, to: \.disabledApps)
+    }
+
+    func removeDisabledApp(id: String) {
+        removeApp(id: id, from: \.disabledApps)
+    }
+
+    func addTypingEnhancedAXApps(from urls: [URL]) {
+        appendApps(from: urls, to: \.typingEnhancedAXApps)
+    }
+
+    func removeTypingEnhancedAXApp(id: String) {
+        removeApp(id: id, from: \.typingEnhancedAXApps)
+    }
+
+    func resetTypingEnhancedAXApps() {
+        model.typingEnhancedAXApps = FXSettings.defaultTypingEnhancedAXApps
+        changed()
+    }
+
+    private func appendApps(from urls: [URL], to keyPath: WritableKeyPath<FXSettings, [DisabledApp]>) {
         var changedAny = false
         for url in urls {
             guard let app = DisabledAppResolver.from(url: url) else { continue }
-            if model.disabledApps.contains(where: { $0.id == app.id }) { continue }
-            model.disabledApps.append(app)
+            if model[keyPath: keyPath].contains(where: { $0.id == app.id }) { continue }
+            model[keyPath: keyPath].append(app)
             changedAny = true
         }
         if changedAny { changed() }
     }
 
-    func removeDisabledApp(id: String) {
-        let before = model.disabledApps.count
-        model.disabledApps.removeAll { $0.id == id }
-        if model.disabledApps.count != before { changed() }
+    private func removeApp(id: String, from keyPath: WritableKeyPath<FXSettings, [DisabledApp]>) {
+        let before = model[keyPath: keyPath].count
+        model[keyPath: keyPath].removeAll { $0.id == id }
+        if model[keyPath: keyPath].count != before { changed() }
     }
 
     func hexStringBinding(_ keyPath: WritableKeyPath<FXSettings, String>) -> Binding<String> {

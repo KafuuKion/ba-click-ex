@@ -192,6 +192,22 @@ enum ShaderSource {
         return float4(srgb * coverage, coverage);
     }
 
+    // Keystroke glyph mask: R8 alpha coverage tinted by in.color and modulated by in.particleAlpha.
+    fragment float4 glyph_fragment(
+        TexturedVertexOut in [[stage_in]],
+        texture2d<float> tex [[texture(0)]],
+        sampler samp [[sampler(0)]]
+    ) {
+        float mask = tex.sample(samp, in.uv).r;
+        float alpha = mask * clamp(in.particleAlpha, 0.0, 1.0);
+        if (alpha <= 0.001) {
+            discard_fragment();
+        }
+        float3 rgb = max(in.color, float3(0.0));
+        float3 srgb = float3(linearToSrgb(rgb.r), linearToSrgb(rgb.g), linearToSrgb(rgb.b));
+        return float4(srgb * alpha, alpha);
+    }
+
     // Trail: Trail_03. Emission does not get modulated by alpha.
     // Window (SDR) trail: tone-mapped. The Trail_03 texture itself carries the
     // longitudinal fade and transverse falloff (the "stretched teardrop"), so

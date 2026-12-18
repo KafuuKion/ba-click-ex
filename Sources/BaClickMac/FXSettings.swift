@@ -116,6 +116,61 @@ struct FXSettings: Codable {
     static let globalColorComponentOffsetMin: Float = -1
     static let globalColorComponentOffsetMax: Float = 1
     static let defaultColorPresets: [ColorPreset] = []
+    static let defaultTypingEffectEnabled: Bool = false
+    static let defaultTypingPopMode: String = TypingPopMode.burst.rawValue
+    static let defaultTypingParticlesEnabled: Bool = false
+    static let defaultTypingDiskEnabled: Bool = false
+    static let defaultTypingRingEnabled: Bool = false
+    static let defaultTypingBurstCount: Int = BAEffect.shards.clickCount
+    static let typingBurstCountMin: Int = 1
+    static let typingBurstCountMax: Int = 12
+    static let defaultTypingSpreadScale: Float = defaultClickShardSpreadScale
+    static let defaultTypingFlickerEnabled: Bool = defaultShardFlickerEnabled
+    static let defaultTypingFlickerDuration: Float = defaultShardFlickerDuration
+    static let defaultTypingFlickerFrequency: Float = defaultShardFlickerFrequency
+    static let defaultTypingFontName: String = ""
+    static let defaultTypingFontStyle: String = TypingFontStyle.bold.rawValue
+    static let defaultTypingFontSize: Float = 24
+    static let typingFontSizeMin: Float = 12
+    static let typingFontSizeMax: Float = 72
+    static let defaultTypingOpacity: Float = defaultTriangleOpacity
+    static let defaultTypingLifetimeMs: Float = defaultClickShardLifetimeMs
+    static let typingLifetimeMin: Float = 150
+    static let typingLifetimeMax: Float = 1500
+    static let defaultTypingPopDistance: Float = 36
+    static let typingPopDistanceMin: Float = 0
+    static let typingPopDistanceMax: Float = 120
+    static let defaultTypingCaretOffsetY: Float = 0.0
+    static let typingCaretOffsetYMin: Float = -2.0
+    static let typingCaretOffsetYMax: Float = 2.0
+    static let defaultTypingCompatElectron: Bool = true
+    static let defaultTypingEnhancedAXEnabled: Bool = true
+    static let defaultTypingEnhancedAXApps: [DisabledApp] = [
+        DisabledApp(
+            bundleIdentifier: "com.google.Chrome",
+            displayName: "Google Chrome",
+            path: "/Applications/Google Chrome.app"
+        ),
+        DisabledApp(
+            bundleIdentifier: "org.mozilla.firefox",
+            displayName: "Firefox",
+            path: "/Applications/Firefox.app"
+        ),
+        DisabledApp(
+            bundleIdentifier: "com.electron.lark",
+            displayName: "Lark / 飞书",
+            path: "/Applications/Lark.app"
+        ),
+        DisabledApp(
+            bundleIdentifier: "com.openai.codex",
+            displayName: "ChatGPT / Codex",
+            path: "/Applications/ChatGPT.app"
+        ),
+    ]
+    static let defaultTypingColorMode: String = TrailColorMode.original.rawValue
+    static let defaultTypingColor: String = ColorHex.defaultTyping
+    static let defaultTypingColorEnd: String = ColorHex.defaultTypingEnd
+    static let defaultTypingPalette: [WeightedColor] = []
 
     var diskScale: Float
     var ringScale: Float
@@ -205,6 +260,49 @@ struct FXSettings: Codable {
     var globalSaturationOffset: Float
     var globalValueOffset: Float
     var colorPresets: [ColorPreset]
+    var typingEffectEnabled: Bool
+    var typingPopMode: String
+    var typingParticlesEnabled: Bool
+    var typingDiskEnabled: Bool
+    var typingRingEnabled: Bool
+    var typingBurstCount: Int
+    var typingSpreadScale: Float
+    var typingFlickerEnabled: Bool
+    var typingFlickerDuration: Float
+    var typingFlickerFrequency: Float
+    var typingFontName: String
+    var typingFontStyle: String
+    var typingFontSize: Float
+    var typingOpacity: Float
+    var typingLifetimeMs: Float
+    var typingPopDistance: Float
+    var typingCaretOffsetY: Float
+    var typingCompatElectron: Bool
+    var typingEnhancedAXEnabled: Bool
+    var typingEnhancedAXApps: [DisabledApp]
+    var typingColorMode: String
+    var typingColor: String
+    var typingColorEnd: String
+    var typingPalette: [WeightedColor]
+    var typingHueSaturation: Float
+    var typingHueValue: Float
+    var typingDiskScale: Float
+    var typingDiskOpacity: Float
+    var typingDiskLifetimeMs: Float
+    var typingDiskColorMode: String
+    var typingDiskColor: String
+    var typingDiskColorEnd: String
+    var typingDiskPalette: [WeightedColor]
+    var typingDiskHueSaturation: Float
+    var typingDiskHueValue: Float
+    var typingRingScale: Float
+    var typingRingLifetimeMs: Float
+    var typingRingColorMode: String
+    var typingRingColor: String
+    var typingRingColorEnd: String
+    var typingRingPalette: [WeightedColor]
+    var typingRingHueSaturation: Float
+    var typingRingHueValue: Float
 
     init() {
         diskScale = Self.defaultDiskScale
@@ -286,6 +384,49 @@ struct FXSettings: Codable {
         globalSaturationOffset = Self.defaultGlobalSaturationOffset
         globalValueOffset = Self.defaultGlobalValueOffset
         colorPresets = Self.defaultColorPresets
+        typingEffectEnabled = Self.defaultTypingEffectEnabled
+        typingPopMode = Self.defaultTypingPopMode
+        typingParticlesEnabled = Self.defaultTypingParticlesEnabled
+        typingDiskEnabled = Self.defaultTypingDiskEnabled
+        typingRingEnabled = Self.defaultTypingRingEnabled
+        typingBurstCount = Self.defaultTypingBurstCount
+        typingSpreadScale = Self.defaultTypingSpreadScale
+        typingFlickerEnabled = Self.defaultTypingFlickerEnabled
+        typingFlickerDuration = Self.defaultTypingFlickerDuration
+        typingFlickerFrequency = Self.defaultTypingFlickerFrequency
+        typingFontName = Self.defaultTypingFontName
+        typingFontStyle = Self.defaultTypingFontStyle
+        typingFontSize = Self.defaultTypingFontSize
+        typingOpacity = Self.defaultTypingOpacity
+        typingLifetimeMs = Self.defaultTypingLifetimeMs
+        typingPopDistance = Self.defaultTypingPopDistance
+        typingCaretOffsetY = Self.defaultTypingCaretOffsetY
+        typingCompatElectron = Self.defaultTypingCompatElectron
+        typingEnhancedAXEnabled = Self.defaultTypingEnhancedAXEnabled
+        typingEnhancedAXApps = Self.defaultTypingEnhancedAXApps
+        typingColorMode = Self.defaultTypingColorMode
+        typingColor = Self.defaultTypingColor
+        typingColorEnd = Self.defaultTypingColorEnd
+        typingPalette = Self.defaultTypingPalette
+        typingHueSaturation = Self.defaultHueSaturation
+        typingHueValue = Self.defaultHueValue
+        typingDiskScale = Self.defaultDiskScale
+        typingDiskOpacity = Self.defaultClickDiskOpacity
+        typingDiskLifetimeMs = Self.defaultDiskLifetimeMs
+        typingDiskColorMode = Self.defaultDiskColorMode
+        typingDiskColor = Self.defaultDiskColor
+        typingDiskColorEnd = Self.defaultDiskColorEnd
+        typingDiskPalette = Self.defaultDiskPalette
+        typingDiskHueSaturation = Self.defaultHueSaturation
+        typingDiskHueValue = Self.defaultHueValue
+        typingRingScale = Self.defaultRingScale
+        typingRingLifetimeMs = Self.defaultRingLifetimeMs
+        typingRingColorMode = Self.defaultRingColorMode
+        typingRingColor = Self.defaultRingColor
+        typingRingColorEnd = Self.defaultRingColorEnd
+        typingRingPalette = Self.defaultRingPalette
+        typingRingHueSaturation = Self.defaultHueSaturation
+        typingRingHueValue = Self.defaultHueValue
     }
 
     /// Lenient decoding: a `settings.json` may contain only the keys the user
@@ -380,6 +521,77 @@ struct FXSettings: Codable {
         let rawGlobalVal = try c.decodeIfPresent(Float.self, forKey: .globalValueOffset) ?? Self.defaultGlobalValueOffset
         globalValueOffset = min(max(rawGlobalVal, Self.globalColorComponentOffsetMin), Self.globalColorComponentOffsetMax)
         colorPresets = try c.decodeIfPresent([ColorPreset].self, forKey: .colorPresets) ?? Self.defaultColorPresets
+        typingEffectEnabled = try c.decodeIfPresent(Bool.self, forKey: .typingEffectEnabled) ?? Self.defaultTypingEffectEnabled
+        let rawPopMode = try c.decodeIfPresent(String.self, forKey: .typingPopMode) ?? Self.defaultTypingPopMode
+        typingPopMode = TypingPopMode(rawValue: rawPopMode)?.rawValue ?? Self.defaultTypingPopMode
+        typingParticlesEnabled = try c.decodeIfPresent(Bool.self, forKey: .typingParticlesEnabled) ?? Self.defaultTypingParticlesEnabled
+        typingDiskEnabled = try c.decodeIfPresent(Bool.self, forKey: .typingDiskEnabled) ?? Self.defaultTypingDiskEnabled
+        typingRingEnabled = try c.decodeIfPresent(Bool.self, forKey: .typingRingEnabled) ?? Self.defaultTypingRingEnabled
+        let rawBurstCount = try c.decodeIfPresent(Int.self, forKey: .typingBurstCount) ?? Self.defaultTypingBurstCount
+        typingBurstCount = min(max(rawBurstCount, Self.typingBurstCountMin), Self.typingBurstCountMax)
+        let rawTypingSpread = try c.decodeIfPresent(Float.self, forKey: .typingSpreadScale) ?? Self.defaultTypingSpreadScale
+        typingSpreadScale = min(max(rawTypingSpread, Self.clickShardSpreadScaleMin), Self.clickShardSpreadScaleMax)
+        typingFlickerEnabled = try c.decodeIfPresent(Bool.self, forKey: .typingFlickerEnabled) ?? Self.defaultTypingFlickerEnabled
+        let rawTypingFlickerDuration = try c.decodeIfPresent(Float.self, forKey: .typingFlickerDuration) ?? Self.defaultTypingFlickerDuration
+        typingFlickerDuration = min(max(rawTypingFlickerDuration, EffectColoring.flickerDurationMin), EffectColoring.flickerDurationMax)
+        let rawTypingFlickerFreq = try c.decodeIfPresent(Float.self, forKey: .typingFlickerFrequency) ?? Self.defaultTypingFlickerFrequency
+        typingFlickerFrequency = min(max(rawTypingFlickerFreq, EffectColoring.flickerFrequencyMin), EffectColoring.flickerFrequencyMax)
+        typingFontName = try c.decodeIfPresent(String.self, forKey: .typingFontName) ?? Self.defaultTypingFontName
+        let rawFontStyle = try c.decodeIfPresent(String.self, forKey: .typingFontStyle) ?? Self.defaultTypingFontStyle
+        typingFontStyle = TypingFontStyle(rawValue: rawFontStyle)?.rawValue ?? Self.defaultTypingFontStyle
+        let rawTypingFontSize = try c.decodeIfPresent(Float.self, forKey: .typingFontSize) ?? Self.defaultTypingFontSize
+        typingFontSize = min(max(rawTypingFontSize, Self.typingFontSizeMin), Self.typingFontSizeMax)
+        let rawTypingOpacity = try c.decodeIfPresent(Float.self, forKey: .typingOpacity) ?? Self.defaultTypingOpacity
+        typingOpacity = min(max(rawTypingOpacity, 0), 1)
+        let rawTypingLifetime = try c.decodeIfPresent(Float.self, forKey: .typingLifetimeMs) ?? Self.defaultTypingLifetimeMs
+        typingLifetimeMs = min(max(rawTypingLifetime, Self.typingLifetimeMin), Self.typingLifetimeMax)
+        let rawTypingPop = try c.decodeIfPresent(Float.self, forKey: .typingPopDistance) ?? Self.defaultTypingPopDistance
+        typingPopDistance = min(max(rawTypingPop, Self.typingPopDistanceMin), Self.typingPopDistanceMax)
+        let rawCaretOffsetY = try c.decodeIfPresent(Float.self, forKey: .typingCaretOffsetY) ?? Self.defaultTypingCaretOffsetY
+        typingCaretOffsetY = min(max(rawCaretOffsetY, Self.typingCaretOffsetYMin), Self.typingCaretOffsetYMax)
+        typingCompatElectron = try c.decodeIfPresent(Bool.self, forKey: .typingCompatElectron) ?? Self.defaultTypingCompatElectron
+        typingEnhancedAXEnabled = try c.decodeIfPresent(Bool.self, forKey: .typingEnhancedAXEnabled) ?? Self.defaultTypingEnhancedAXEnabled
+        typingEnhancedAXApps = try c.decodeIfPresent([DisabledApp].self, forKey: .typingEnhancedAXApps) ?? Self.defaultTypingEnhancedAXApps
+        typingColorMode = try c.decodeIfPresent(String.self, forKey: .typingColorMode) ?? Self.defaultTypingColorMode
+        typingColor = try c.decodeIfPresent(String.self, forKey: .typingColor) ?? Self.defaultTypingColor
+        typingColorEnd = try c.decodeIfPresent(String.self, forKey: .typingColorEnd) ?? Self.defaultTypingColorEnd
+        typingPalette = try c.decodeIfPresent([WeightedColor].self, forKey: .typingPalette) ?? Self.defaultTypingPalette
+        let rawTypingSat = try c.decodeIfPresent(Float.self, forKey: .typingHueSaturation) ?? Self.defaultHueSaturation
+        typingHueSaturation = EffectColoring.clampedHueComponent(rawTypingSat)
+        let rawTypingVal = try c.decodeIfPresent(Float.self, forKey: .typingHueValue) ?? Self.defaultHueValue
+        typingHueValue = EffectColoring.clampedHueComponent(rawTypingVal)
+
+        let rawTypingDiskScale = try c.decodeIfPresent(Float.self, forKey: .typingDiskScale) ?? Self.defaultDiskScale
+        typingDiskScale = min(max(rawTypingDiskScale, Self.clickScaleMin), Self.clickScaleMax)
+        let rawTypingDiskOpacity = try c.decodeIfPresent(Float.self, forKey: .typingDiskOpacity) ?? Self.defaultClickDiskOpacity
+        typingDiskOpacity = min(max(rawTypingDiskOpacity, 0), 1)
+        let rawTypingDiskLifetime = try c.decodeIfPresent(Float.self, forKey: .typingDiskLifetimeMs) ?? Self.defaultDiskLifetimeMs
+        typingDiskLifetimeMs = min(max(rawTypingDiskLifetime, Self.diskLifetimeMin), Self.diskLifetimeMax)
+        typingDiskColorMode = try c.decodeIfPresent(String.self, forKey: .typingDiskColorMode) ?? Self.defaultDiskColorMode
+        typingDiskColor = try c.decodeIfPresent(String.self, forKey: .typingDiskColor) ?? Self.defaultDiskColor
+        typingDiskColorEnd = try c.decodeIfPresent(String.self, forKey: .typingDiskColorEnd) ?? Self.defaultDiskColorEnd
+        typingDiskPalette = try c.decodeIfPresent([WeightedColor].self, forKey: .typingDiskPalette) ?? Self.defaultDiskPalette
+        typingDiskHueSaturation = EffectColoring.clampedHueComponent(
+            try c.decodeIfPresent(Float.self, forKey: .typingDiskHueSaturation) ?? Self.defaultHueSaturation
+        )
+        typingDiskHueValue = EffectColoring.clampedHueComponent(
+            try c.decodeIfPresent(Float.self, forKey: .typingDiskHueValue) ?? Self.defaultHueValue
+        )
+
+        let rawTypingRingScale = try c.decodeIfPresent(Float.self, forKey: .typingRingScale) ?? Self.defaultRingScale
+        typingRingScale = min(max(rawTypingRingScale, Self.clickScaleMin), Self.clickScaleMax)
+        let rawTypingRingLifetime = try c.decodeIfPresent(Float.self, forKey: .typingRingLifetimeMs) ?? Self.defaultRingLifetimeMs
+        typingRingLifetimeMs = min(max(rawTypingRingLifetime, Self.ringLifetimeMin), Self.ringLifetimeMax)
+        typingRingColorMode = try c.decodeIfPresent(String.self, forKey: .typingRingColorMode) ?? Self.defaultRingColorMode
+        typingRingColor = try c.decodeIfPresent(String.self, forKey: .typingRingColor) ?? Self.defaultRingColor
+        typingRingColorEnd = try c.decodeIfPresent(String.self, forKey: .typingRingColorEnd) ?? Self.defaultRingColorEnd
+        typingRingPalette = try c.decodeIfPresent([WeightedColor].self, forKey: .typingRingPalette) ?? Self.defaultRingPalette
+        typingRingHueSaturation = EffectColoring.clampedHueComponent(
+            try c.decodeIfPresent(Float.self, forKey: .typingRingHueSaturation) ?? Self.defaultHueSaturation
+        )
+        typingRingHueValue = EffectColoring.clampedHueComponent(
+            try c.decodeIfPresent(Float.self, forKey: .typingRingHueValue) ?? Self.defaultHueValue
+        )
     }
 
     /// Coding keys double as the single source for the "known keys" set used by
@@ -410,12 +622,26 @@ struct FXSettings: Codable {
         case clickShardSpreadScale
         case globalHueOffset, globalSaturationOffset, globalValueOffset
         case colorPresets
+        case typingEffectEnabled, typingPopMode, typingParticlesEnabled, typingDiskEnabled, typingRingEnabled
+        case typingBurstCount, typingSpreadScale
+        case typingFlickerEnabled, typingFlickerDuration, typingFlickerFrequency
+        case typingFontName, typingFontStyle, typingFontSize, typingOpacity
+        case typingLifetimeMs, typingPopDistance, typingCaretOffsetY
+        case typingCompatElectron, typingEnhancedAXEnabled, typingEnhancedAXApps
+        case typingColorMode, typingColor, typingColorEnd, typingPalette
+        case typingHueSaturation, typingHueValue
+        case typingDiskScale, typingDiskOpacity, typingDiskLifetimeMs
+        case typingDiskColorMode, typingDiskColor, typingDiskColorEnd, typingDiskPalette
+        case typingDiskHueSaturation, typingDiskHueValue
+        case typingRingScale, typingRingLifetimeMs
+        case typingRingColorMode, typingRingColor, typingRingColorEnd, typingRingPalette
+        case typingRingHueSaturation, typingRingHueValue
     }
 
     static let knownKeys: Set<String> = Set(CodingKeys.allCases.map(\.rawValue))
 
     /// Dropped settings that older files may still contain.
-    private static let ignoredLegacyKeys: Set<String> = ["forceTopmost"]
+    private static let ignoredLegacyKeys: Set<String> = ["forceTopmost", "typingCompatChromium", "typingCompatFirefox"]
 
     /// Tests can override this to redirect Application Support reads/writes.
     static var appSupportDirectoryOverride: URL?

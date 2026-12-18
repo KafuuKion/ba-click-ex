@@ -18,12 +18,12 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 # Keep in sync with AppInfo.fallbackVersion. Feature group +0.1; bugfix / in-version iteration +0.0.1.
-VERSION="${BA_CLICK_VERSION:-2.3.1}"
+VERSION="${BA_CLICK_VERSION:-2.4.0}"
 SIGN_IDENTITY="${BA_CLICK_SIGN_IDENTITY:-BA Click Mac Signing}"
 # macOS 14 is the floor: the primary render driver is a CADisplayLink
 # (the macOS 13 Timer fallback stays in the code but is no longer a target).
 DEPLOY_TARGET="14.0"
-FRAMEWORKS="-framework AppKit -framework Metal -framework MetalKit -framework MetalPerformanceShaders -framework CoreGraphics -framework QuartzCore -framework IOKit -framework ServiceManagement"
+FRAMEWORKS="-framework AppKit -framework Metal -framework MetalKit -framework MetalPerformanceShaders -framework CoreGraphics -framework QuartzCore -framework IOKit -framework ServiceManagement -framework ApplicationServices -framework Carbon"
 
 MODE="${1:-}"
 
@@ -87,7 +87,30 @@ case "$MODE" in
       Sources/BaClickMac/*.swift \
       $FRAMEWORKS
     write_info_plist "$APP"
-    codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+    APP_SIGN_IDENTITY="-"
+    IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+    if [ -n "${BA_CLICK_SIGN_IDENTITY:-}" ] && printf '%s\n' "$IDENTITIES" | grep -qF "\"$BA_CLICK_SIGN_IDENTITY\""; then
+      APP_SIGN_IDENTITY="$BA_CLICK_SIGN_IDENTITY"
+    elif printf '%s\n' "$IDENTITIES" | grep -qF '"BA Click Mac Signing"'; then
+      APP_SIGN_IDENTITY="BA Click Mac Signing"
+    else
+      APPLE_DEV_ID="$(printf '%s\n' "$IDENTITIES" | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -n 1)"
+      if [ -n "$APPLE_DEV_ID" ]; then
+        APP_SIGN_IDENTITY="$APPLE_DEV_ID"
+      fi
+    fi
+    if [ "$APP_SIGN_IDENTITY" != "-" ]; then
+      if codesign --force --sign "$APP_SIGN_IDENTITY" "$APP/Contents/MacOS/BaClickMac" >/dev/null 2>&1 &&
+         codesign --force --sign "$APP_SIGN_IDENTITY" "$APP" >/dev/null 2>&1; then
+        echo "✍️  Signed $APP with: $APP_SIGN_IDENTITY"
+      else
+        codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+        echo "⚠️  Certificate signing failed; signed $APP ad-hoc" >&2
+      fi
+    else
+      codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+      echo "⚠️  No code-signing certificate found; signed $APP ad-hoc"
+    fi
     echo "✅ Built $APP"
     echo "Run with: open $APP"
     ;;

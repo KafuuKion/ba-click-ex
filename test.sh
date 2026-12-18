@@ -20,7 +20,9 @@ swiftc \
   -framework CoreGraphics \
   -framework QuartzCore \
   -framework IOKit \
-  -framework ServiceManagement
+  -framework ServiceManagement \
+  -framework ApplicationServices \
+  -framework Carbon
 
 # Isolate from the user's real settings/lock files: FXSettings.appSupportDirectory()
 # and FXSettings.legacyHomeSettingsURL() honor $HOME so neither

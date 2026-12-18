@@ -491,10 +491,10 @@ func testVersionCompare() {
 }
 
 func testAppInfoVersion() {
-    expect(AppInfo.fallbackVersion == "2.3.1", "fallbackVersion is the current fork release")
-    expect(UpdateManager.normalizeVersion(AppInfo.fallbackVersion) == [2, 3, 1], "fallbackVersion is three-part")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "2.3.0") == 1, "2.3.1 is after 2.3.0")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "1.0.0") == 1, "2.3.1 is after upstream 1.0.0")
+    expect(AppInfo.fallbackVersion == "2.4.0", "fallbackVersion is the current fork release")
+    expect(UpdateManager.normalizeVersion(AppInfo.fallbackVersion) == [2, 4, 0], "fallbackVersion is three-part")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "2.3.1") == 1, "2.4.0 is after 2.3.1")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "1.0.0") == 1, "2.4.0 is after upstream 1.0.0")
     expect(AppInfo.repoURL.absoluteString.contains("KafuuKion/ba-click-mac"), "repo URL is this fork")
     expect(AppInfo.releasesURL.absoluteString.contains("KafuuKion/ba-click-mac"), "releases URL is this fork")
     expect(AppInfo.latestReleaseAPI.absoluteString.contains("KafuuKion/ba-click-mac"), "latest-release API is this fork")
@@ -1984,7 +1984,7 @@ func testPerformanceRefactorPipelinesAndMonitors() {
             let fnNames = [
                 "textured_vertex", "ring_vertex", "bloom_quad_vertex",
                 "disk_fragment", "ring_fragment", "triangle_fragment",
-                "svg_fragment", "trail_fragment", "trail_scene_fragment",
+                "svg_fragment", "glyph_fragment", "trail_fragment", "trail_scene_fragment",
                 "disk_scene_fragment", "ring_scene_fragment", "bloom_add_fragment",
                 "prefilter_kernel", "downsample_kernel", "upsample_kernel"
             ]
@@ -2249,6 +2249,720 @@ func testTrailCurveSmoothing() {
     expect(TrailCurveSmoother.adaptiveSubdivisions(p0: c0, p1: c1, p2: c2, p3: c3) >= 2, "curved corner triggers multi-step subdivision")
 }
 
+func testTypingKeyFilter() {
+    // Plain & Shift-only typed characters show only the actual character.
+    expect(TypingKeyFilter.displayText(characters: "a", charactersIgnoringModifiers: "a", keyCode: 0x00, modifierFlags: []) == "a", "plain letter passes")
+    expect(TypingKeyFilter.displayText(characters: "A", charactersIgnoringModifiers: "a", keyCode: 0x00, modifierFlags: [.shift]) == "A", "shifted letter shows only uppercase glyph without ⇧")
+    expect(TypingKeyFilter.displayText(characters: "!", charactersIgnoringModifiers: "1", keyCode: 0x12, modifierFlags: [.shift]) == "!", "shifted symbol shows only '!' without ⇧")
+
+    // Standalone modifier presses (⌘ / ⌃ / ⌥) pop on key-down, silent on release and on Shift.
+    expect(TypingKeyFilter.standaloneModifierText(previousFlags: [], currentFlags: [.command]) == "⌘", "Cmd press emits ⌘")
+    expect(TypingKeyFilter.standaloneModifierText(previousFlags: [.command], currentFlags: []) == nil, "Cmd release is silent")
+    expect(TypingKeyFilter.standaloneModifierText(previousFlags: [], currentFlags: [.control]) == "⌃", "Ctrl press emits ⌃")
+    expect(TypingKeyFilter.standaloneModifierText(previousFlags: [], currentFlags: [.option]) == "⌥", "Option press emits ⌥")
+    expect(TypingKeyFilter.standaloneModifierText(previousFlags: [], currentFlags: [.shift]) == nil, "Shift press alone does not emit ⇧")
+    expect(TypingKeyFilter.standaloneModifierText(previousFlags: [.shift], currentFlags: [.shift, .command]) == "⌘", "adding Cmd while holding Shift emits ⌘")
+
+    // Shortcuts & control chords.
+    expect(TypingKeyFilter.displayText(characters: "c", charactersIgnoringModifiers: "c", keyCode: 0x08, modifierFlags: [.command]) == "⌘C", "Cmd+C formats as ⌘C")
+    expect(TypingKeyFilter.displayText(characters: "a", charactersIgnoringModifiers: "a", keyCode: 0x00, modifierFlags: [.command]) == "⌘A", "Cmd+A formats as ⌘A")
+    expect(TypingKeyFilter.displayText(characters: "z", charactersIgnoringModifiers: "Z", keyCode: 0x06, modifierFlags: [.command, .shift]) == "⇧⌘Z", "Shift+Cmd+Z formats as ⇧⌘Z")
+    expect(TypingKeyFilter.displayText(characters: "\u{03}", charactersIgnoringModifiers: "c", keyCode: 0x08, modifierFlags: [.control]) == "⌃C", "Ctrl+C control char resolves via charactersIgnoringModifiers")
+    expect(TypingKeyFilter.displayText(characters: "\u{01}", charactersIgnoringModifiers: "a", keyCode: 0x00, modifierFlags: [.control]) == "⌃A", "Ctrl+A formats as ⌃A")
+    expect(TypingKeyFilter.displayText(characters: "\u{7F}", charactersIgnoringModifiers: "\u{7F}", keyCode: 0x33, modifierFlags: [.command]) == "⌘⌫", "Cmd+Backspace formats as ⌘⌫")
+    expect(TypingKeyFilter.displayText(characters: "\r", charactersIgnoringModifiers: "\r", keyCode: 0x24, modifierFlags: [.command]) == "⌘⏎", "Cmd+Return formats as ⌘⏎")
+
+    // Function & whitespace keys.
+    expect(TypingKeyFilter.displayText(characters: "\r", charactersIgnoringModifiers: "\r", keyCode: 0x24, modifierFlags: []) == "⏎", "Return formats as ⏎")
+    expect(TypingKeyFilter.displayText(characters: " ", charactersIgnoringModifiers: " ", keyCode: 0x31, modifierFlags: []) == "␣", "Space formats as ␣")
+    expect(TypingKeyFilter.displayText(characters: " ", charactersIgnoringModifiers: " ", keyCode: 0x31, modifierFlags: [.shift]) == "␣", "Shift+Space stays clean ␣")
+    expect(TypingKeyFilter.displayText(characters: "\u{7F}", charactersIgnoringModifiers: "\u{7F}", keyCode: 0x33, modifierFlags: [.option]) == "⌥⌫", "Option+Backspace formats as ⌥⌫")
+    expect(TypingKeyFilter.displayText(characters: "\r", charactersIgnoringModifiers: "\r", keyCode: 0x24, modifierFlags: [.shift]) == "⇧⏎", "Shift+Return formats as ⇧⏎")
+    let f5 = String(UnicodeScalar(0xF708)!)
+    expect(TypingKeyFilter.displayText(characters: f5, charactersIgnoringModifiers: f5, keyCode: 0x60, modifierFlags: [.function]) == "F5", "F5 with .function flag formats as F5")
+    expect(TypingKeyFilter.displayText(characters: "", charactersIgnoringModifiers: "", keyCode: 0x7B, modifierFlags: [.function]) == "←", "Left arrow formats as ←")
+
+    // Option-typed special characters vs dead-key fallback.
+    expect(TypingKeyFilter.displayText(characters: "©", charactersIgnoringModifiers: "g", keyCode: 0x05, modifierFlags: [.option]) == "©", "Option+G shows actual symbol ©")
+    expect(TypingKeyFilter.displayText(characters: "—", charactersIgnoringModifiers: "_", keyCode: 0x1B, modifierFlags: [.option, .shift]) == "—", "Shift+Option+- shows actual em-dash —")
+    expect(TypingKeyFilter.displayText(characters: "", charactersIgnoringModifiers: "e", keyCode: 0x0E, modifierFlags: [.option]) == "⌥E", "Option dead key falls back to ⌥E")
+    expect(TypingKeyFilter.displayText(characters: nil, charactersIgnoringModifiers: nil, keyCode: 0xFF, modifierFlags: []) == nil, "unknown empty key ignored")
+}
+
+func testCaretLocatorValidation() {
+    let screens = [NSRect(x: 0, y: 0, width: 1920, height: 1080)]
+    expect(
+        CaretLocator.isEditableElement(
+            role: "AXTextField", subrole: nil, enabled: true, editable: nil,
+            valueSettable: true, hasSelectedTextRange: true
+        ),
+        "AXTextField with selection range is editable"
+    )
+    expect(
+        !CaretLocator.isEditableElement(
+            role: "AXSecureTextField", subrole: "AXSecureTextField", enabled: true, editable: true,
+            valueSettable: true, hasSelectedTextRange: true
+        ),
+        "AXSecureTextField is always excluded"
+    )
+    expect(
+        !CaretLocator.isEditableElement(
+            role: "AXTextField", subrole: nil, enabled: true, editable: true,
+            valueSettable: true, hasSelectedTextRange: false
+        ),
+        "missing AXSelectedTextRange is rejected"
+    )
+    expect(
+        !CaretLocator.isEditableElement(
+            role: "AXWebArea", subrole: nil, enabled: true, editable: false,
+            valueSettable: false, hasSelectedTextRange: true
+        ),
+        "non-editable AXWebArea is rejected"
+    )
+    expect(
+        CaretLocator.isEditableElement(
+            role: "AXGroup", subrole: nil, enabled: true, editable: true,
+            valueSettable: false, hasSelectedTextRange: true
+        ),
+        "editable web AXGroup is accepted"
+    )
+    expect(CaretLocator.isChromiumOrElectron(bundleID: "com.google.Chrome"), "Chrome recognized")
+    expect(CaretLocator.isChromiumOrElectron(bundleID: "com.microsoft.VSCode"), "VS Code recognized")
+    expect(!CaretLocator.isChromiumOrElectron(bundleID: "com.apple.TextEdit"), "TextEdit not flagged as Chromium")
+    expect(CaretLocator.classifyApp(bundleID: "com.google.Chrome", bundleURL: nil) == .chromiumBrowser, "Chrome classified as chromiumBrowser")
+    expect(CaretLocator.classifyApp(bundleID: "org.mozilla.firefox", bundleURL: nil) == .firefox, "Firefox classified as firefox")
+    expect(CaretLocator.classifyApp(bundleID: "com.google.antigravity", bundleURL: nil) == .electron, "Antigravity classified as electron")
+    expect(CaretLocator.classifyApp(bundleID: "com.anthropic.claudefordesktop", bundleURL: nil) == .electron, "Claude Desktop classified as electron")
+    expect(CaretLocator.classifyApp(bundleID: "com.openai.codex", bundleURL: nil) == .electron, "Codex classified as electron")
+    expect(CaretLocator.classifyApp(bundleID: "com.electron.lark", bundleURL: nil) == .electron, "Lark classified as electron")
+    expect(CaretLocator.classifyApp(bundleID: "com.tencent.qq", bundleURL: nil) == .electron, "QQ classified as electron")
+    expect(CaretLocator.classifyApp(bundleID: "com.tencent.xinWeChat", bundleURL: nil) == .native, "WeChat classified as native")
+    expect(CaretLocator.classifyApp(bundleID: "com.apple.TextEdit", bundleURL: nil) == .native, "TextEdit classified as native")
+
+    do {
+        let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("ba-click-bundle-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let electronApp = tmpRoot.appendingPathComponent("ElectronProbe.app")
+        let frameworkDir = electronApp.appendingPathComponent("Contents/Frameworks/Electron Framework.framework")
+        try FileManager.default.createDirectory(at: frameworkDir, withIntermediateDirectories: true)
+        expect(
+            CaretLocator.classifyApp(bundleID: "com.example.unknown-electron", bundleURL: electronApp) == .electron,
+            "Bundle inspection detects Electron Framework.framework"
+        )
+
+        let asarApp = tmpRoot.appendingPathComponent("AsarProbe.app")
+        let resourcesDir = asarApp.appendingPathComponent("Contents/Resources")
+        try FileManager.default.createDirectory(at: resourcesDir, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: resourcesDir.appendingPathComponent("app.asar").path, contents: Data())
+        expect(
+            CaretLocator.classifyApp(bundleID: "com.example.unknown-asar", bundleURL: asarApp) == .electron,
+            "Bundle inspection detects Resources/app.asar"
+        )
+    } catch {
+        expect(false, "Temporary bundle classification test failed: \(error)")
+    }
+
+    let defaultCompat = TypingCompatOptions()
+    expect(
+        CaretLocator.activationMode(kind: .native, bundleID: "com.apple.TextEdit", bundleURL: nil, compat: defaultCompat) == .none,
+        "native app needs no special AX activation"
+    )
+    expect(
+        CaretLocator.activationMode(kind: .native, bundleID: "com.tencent.xinWeChat", bundleURL: nil, compat: defaultCompat) == .none,
+        "WeChat remains native/.none"
+    )
+    expect(
+        CaretLocator.activationMode(kind: .chromiumBrowser, bundleID: "com.google.Chrome", bundleURL: nil, compat: defaultCompat) == .enhancedOnly,
+        "Chrome uses enhancedOnly by default"
+    )
+    expect(
+        CaretLocator.activationMode(kind: .firefox, bundleID: "org.mozilla.firefox", bundleURL: nil, compat: defaultCompat) == .enhancedOnly,
+        "Firefox uses enhancedOnly by default"
+    )
+    expect(
+        CaretLocator.activationMode(kind: .electron, bundleID: "com.electron.lark", bundleURL: nil, compat: defaultCompat) == .enhancedOnly,
+        "Lark uses enhancedOnly by default"
+    )
+    expect(
+        CaretLocator.activationMode(kind: .electron, bundleID: "com.openai.codex", bundleURL: nil, compat: defaultCompat) == .enhancedOnly,
+        "Codex uses enhancedOnly by default"
+    )
+    expect(
+        CaretLocator.activationMode(kind: .electron, bundleID: "com.google.antigravity", bundleURL: nil, compat: defaultCompat) == .manualOnly,
+        "Antigravity uses lightweight manualOnly"
+    )
+    expect(
+        CaretLocator.activationMode(kind: .electron, bundleID: "com.tencent.qq", bundleURL: nil, compat: defaultCompat) == .manualOnly,
+        "QQ uses lightweight manualOnly"
+    )
+    expect(
+        CaretLocator.activationMode(kind: .electron, bundleID: "com.microsoft.VSCode", bundleURL: nil, compat: defaultCompat) == .manualOnly,
+        "VS Code uses lightweight manualOnly"
+    )
+    expect(
+        CaretLocator.activationMode(kind: .electron, bundleID: "com.anthropic.claudefordesktop", bundleURL: nil, compat: defaultCompat) == .manualOnly,
+        "Claude Desktop uses lightweight manualOnly"
+    )
+
+    let customEnhanced = [DisabledApp(bundleIdentifier: "com.apple.TextEdit", displayName: "TextEdit", path: "/System/Applications/TextEdit.app")]
+    expect(
+        CaretLocator.activationMode(
+            kind: .native,
+            bundleID: "com.apple.TextEdit",
+            bundleURL: nil,
+            compat: TypingCompatOptions(electronManualAX: true, enhancedAXEnabled: true, enhancedAXApps: customEnhanced)
+        ) == .enhancedOnly,
+        "user-added app triggers enhancedOnly"
+    )
+
+    let noEnhanced = TypingCompatOptions(electronManualAX: true, enhancedAXEnabled: false, enhancedAXApps: FXSettings.defaultTypingEnhancedAXApps)
+    expect(
+        CaretLocator.activationMode(kind: .chromiumBrowser, bundleID: "com.google.Chrome", bundleURL: nil, compat: noEnhanced) == .manualOnly,
+        "Chrome falls back to manualOnly when enhanced list is disabled"
+    )
+    expect(
+        CaretLocator.activationMode(kind: .electron, bundleID: "com.electron.lark", bundleURL: nil, compat: noEnhanced) == .manualOnly,
+        "Lark falls back to manualOnly when enhanced list is disabled"
+    )
+    expect(
+        CaretLocator.activationMode(kind: .firefox, bundleID: "org.mozilla.firefox", bundleURL: nil, compat: noEnhanced) == .none,
+        "Firefox returns .none when enhanced list is disabled"
+    )
+    expect(
+        CaretLocator.activationMode(
+            kind: .electron,
+            bundleID: "com.google.antigravity",
+            bundleURL: nil,
+            compat: TypingCompatOptions(electronManualAX: false, enhancedAXEnabled: false, enhancedAXApps: [])
+        ) == .none,
+        "Antigravity respects electronManualAX disabled"
+    )
+
+    expect(
+        CaretLocator.isEditableElement(
+            role: "AXGroup", subrole: nil, enabled: true, editable: true,
+            valueSettable: false, hasSelectedTextRange: false,
+            selectedTextSettable: true, hasTextMarkerRange: true
+        ),
+        "web/Electron AXGroup with TextMarkerRange and selectedTextSettable is editable"
+    )
+    expect(
+        !CaretLocator.isEditableElement(
+            role: "AXSecureTextField", subrole: nil, enabled: true, editable: true,
+            valueSettable: true, hasSelectedTextRange: true,
+            selectedTextSettable: true, hasTextMarkerRange: true
+        ),
+        "AXSecureTextField stays rejected even with TextMarkerRange"
+    )
+
+    let validRect = CGRect(x: 200, y: 100, width: 2, height: 20)
+    if let anchor = CaretLocator.validatedCaret(fromAXRect: validRect, primaryScreenHeight: 1080, screenFrames: screens) {
+        expect(abs(anchor.point.x - 201) < 0.01 && abs(anchor.point.y - 970) < 0.01, "AX top-left rect flips cleanly to AppKit bottom-left")
+        expect(abs(anchor.height - 20) < 0.01, "CaretAnchor preserves AX caret height")
+        let adjusted = CaretLocator.applyVerticalOffset(to: anchor, offsetMultiplier: -0.5)
+        expect(abs(adjusted.x - 201) < 0.01 && abs(adjusted.y - 960) < 0.01, "vertical offset -0.5 lowers by half caret height in AppKit coords")
+    } else {
+        expect(false, "valid caret rect should resolve")
+    }
+
+    let trailingRect = CGRect(x: 200, y: 100, width: 12, height: 20)
+    if let pt = CaretLocator.validatedCaretPoint(
+        fromAXRect: trailingRect, primaryScreenHeight: 1080, screenFrames: screens, useTrailingEdge: true
+    ) {
+        expect(abs(pt.x - 212) < 0.01, "trailing-edge fallback uses maxX")
+    } else {
+        expect(false, "trailing rect should resolve")
+    }
+
+    expect(
+        CaretLocator.validatedCaretPoint(fromAXRect: .zero, primaryScreenHeight: 1080, screenFrames: screens) == nil,
+        "zero rect rejected"
+    )
+    expect(
+        CaretLocator.validatedCaretPoint(fromAXRect: CGRect(x: -500, y: -500, width: 2, height: 18), primaryScreenHeight: 1080, screenFrames: screens) == nil,
+        "off-screen hidden proxy textarea rejected"
+    )
+    expect(
+        CaretLocator.validatedCaretPoint(fromAXRect: CGRect(x: 100, y: 100, width: 500, height: 300), primaryScreenHeight: 1080, screenFrames: screens) == nil,
+        "oversized container rect rejected"
+    )
+
+    if let emptyAnchor = CaretLocator.validatedZeroHeightMarkerCaret(
+        origin: CGPoint(x: 320, y: 200),
+        elementAXFrame: CGRect(x: 300, y: 185, width: 400, height: 32),
+        primaryScreenHeight: 1080,
+        screenFrames: screens
+    ) {
+        let expectedHeight = 32.0 * 0.65
+        let expectedY = 1080.0 - (200.0 + expectedHeight * 0.5)
+        expect(abs(emptyAnchor.point.x - 320) < 0.01 && abs(emptyAnchor.point.y - expectedY) < 0.01, "zero-height marker caret resolves to AppKit coordinates")
+        expect(abs(emptyAnchor.height - expectedHeight) < 0.01, "zero-height marker caret derives sane fallback height")
+    } else {
+        expect(false, "valid zero-height marker caret inside element frame should resolve")
+    }
+    expect(
+        CaretLocator.validatedZeroHeightMarkerCaret(
+            origin: CGPoint(x: 900, y: 200),
+            elementAXFrame: CGRect(x: 300, y: 185, width: 400, height: 32),
+            primaryScreenHeight: 1080,
+            screenFrames: screens
+        ) == nil,
+        "zero-height marker caret outside element frame rejected"
+    )
+    expect(
+        CaretLocator.validatedZeroHeightMarkerCaret(
+            origin: CGPoint(x: 320, y: 200),
+            elementAXFrame: .zero,
+            primaryScreenHeight: 1080,
+            screenFrames: screens
+        ) == nil,
+        "zero-height marker caret without element frame rejected"
+    )
+
+    let omniboxFrame = CGRect(x: 200, y: 100, width: 500, height: 24)
+    if let emptyOmnibox = CaretLocator.estimatedSingleLineFieldCaret(
+        text: "",
+        caretUTF16Location: 0,
+        elementAXFrame: omniboxFrame,
+        primaryScreenHeight: 1080,
+        screenFrames: screens
+    ),
+       let typedOmnibox = CaretLocator.estimatedSingleLineFieldCaret(
+        text: "https://example.com/search",
+        caretUTF16Location: 19,
+        elementAXFrame: omniboxFrame,
+        primaryScreenHeight: 1080,
+        screenFrames: screens
+       ) {
+        expect(emptyOmnibox.point.x > omniboxFrame.minX && emptyOmnibox.point.x < omniboxFrame.minX + 20, "empty single-line field starts near leading padding")
+        expect(abs(emptyOmnibox.point.y - (1080 - omniboxFrame.midY)) < 0.01, "single-line field flips vertically around frame midY")
+        expect(typedOmnibox.point.x > emptyOmnibox.point.x + 40, "non-empty prefix advances estimated caret X")
+    } else {
+        expect(false, "valid single-line field caret should resolve")
+    }
+    if let clampedLong = CaretLocator.estimatedSingleLineFieldCaret(
+        text: String(repeating: "a", count: 300),
+        caretUTF16Location: 300,
+        elementAXFrame: omniboxFrame,
+        primaryScreenHeight: 1080,
+        screenFrames: screens
+    ) {
+        expect(clampedLong.point.x <= omniboxFrame.maxX - 5, "very long single-line text clamps within field maxX")
+    } else {
+        expect(false, "clamped long single-line field caret should still resolve")
+    }
+    expect(
+        CaretLocator.estimatedSingleLineFieldCaret(
+            text: "hello",
+            caretUTF16Location: 5,
+            elementAXFrame: CGRect(x: 200, y: 100, width: 500, height: 120),
+            primaryScreenHeight: 1080,
+            screenFrames: screens
+        ) == nil,
+        "multi-line tall element rejected by single-line field estimator"
+    )
+    expect(
+        CaretLocator.estimatedSingleLineFieldCaret(
+            text: "hello",
+            caretUTF16Location: 5,
+            elementAXFrame: CGRect(x: -1000, y: -1000, width: 500, height: 24),
+            primaryScreenHeight: 1080,
+            screenFrames: screens
+        ) == nil,
+        "off-screen single-line field rejected"
+    )
+
+    // Leading-edge AX caret resolution
+    let leadingRect = CGRect(x: 200, y: 100, width: 12, height: 20)
+    if let leadingAnchor = CaretLocator.validatedCaret(
+        fromAXRect: leadingRect, primaryScreenHeight: 1080, screenFrames: screens, edge: .leading
+    ) {
+        expect(abs(leadingAnchor.point.x - 200) < 0.01, "leading-edge anchor uses minX")
+    } else {
+        expect(false, "leading-edge rect should resolve")
+    }
+
+    // AppKit zero-length AXBoundsForRange vertical calibration
+    let shiftedByProbe = CaretLocator.normalizedZeroLengthAXRect(
+        CGRect(x: 205, y: 1508, width: 0, height: 18),
+        elementAXFrame: CGRect(x: 200, y: 1490, width: 400, height: 200),
+        probeZeroRect: CGRect(x: 205, y: 1490, width: 0, height: 18),
+        probeCharRect: CGRect(x: 205, y: 1508, width: 11, height: 18)
+    )
+    expect(abs(shiftedByProbe.minY - 1526) < 0.01, "Signal 1 shifts AppKit zero-length rect down by height")
+
+    let unshiftedByProbe = CaretLocator.normalizedZeroLengthAXRect(
+        CGRect(x: 205, y: 1508, width: 0, height: 18),
+        elementAXFrame: CGRect(x: 200, y: 1490, width: 400, height: 200),
+        probeZeroRect: CGRect(x: 205, y: 1508, width: 0, height: 18),
+        probeCharRect: CGRect(x: 205, y: 1508, width: 11, height: 18)
+    )
+    expect(abs(unshiftedByProbe.minY - 1508) < 0.01, "Signal 1 keeps accurate non-AppKit zero-length rect unchanged")
+
+    let emptyTextEditShifted = CaretLocator.normalizedZeroLengthAXRect(
+        CGRect(x: 1341, y: 798, width: 0, height: 19),
+        elementAXFrame: CGRect(x: 1331, y: 817, width: 847, height: 491)
+    )
+    expect(abs(emptyTextEditShifted.minY - 817) < 0.01, "Signal 2 shifts empty TextEdit rect above frame.minY down by height")
+
+    let emptyNormalField = CaretLocator.normalizedZeroLengthAXRect(
+        CGRect(x: 1341, y: 817, width: 0, height: 19),
+        elementAXFrame: CGRect(x: 1331, y: 817, width: 847, height: 491)
+    )
+    expect(abs(emptyNormalField.minY - 817) < 0.01, "Signal 2 keeps already-inside empty rect unchanged")
+
+    let newlineBufferShifted = CaretLocator.normalizedZeroLengthAXRect(
+        CGRect(x: 1341, y: 836, width: 0, height: 19),
+        elementAXFrame: CGRect(x: 1331, y: 817, width: 847, height: 491),
+        probeZeroRect: CGRect(x: 1341, y: 798, width: 0, height: 19),
+        probeCharRect: nil
+    )
+    expect(abs(newlineBufferShifted.minY - 855) < 0.01, "Signal 2 shifts all-newline line 2+ using probeZeroRect above frame.minY")
+
+    // Zoomed AXWebArea -> AXScrollArea screen-coordinate mapping (Feishu 110% zoom live probe values)
+    let feishuWeb = CGRect(x: 1460, y: 563, width: 954, height: 882)
+    let feishuScroll = CGRect(x: 1608, y: 620, width: 1048, height: 969)
+    let feishuMapped = CaretLocator.mapWebAreaRectToScreen(
+        CGRect(x: 1493, y: 1391, width: 0, height: 17),
+        webAreaFrame: feishuWeb,
+        scrollAreaFrame: feishuScroll
+    )
+    expect(abs(feishuMapped.minX - 1644.25) < 0.5 && abs(feishuMapped.minY - 1529.67) < 0.5 && abs(feishuMapped.height - 18.68) < 0.2,
+           "Feishu zoomed AXWebArea caret maps cleanly to AXScrollArea screen coordinates")
+
+    let chromeRect = CGRect(x: 750, y: 950, width: 0, height: 18)
+    let chromeWeb = CGRect(x: 430, y: 830, width: 1475, height: 987)
+    expect(
+        CaretLocator.mapWebAreaRectToScreen(chromeRect, webAreaFrame: chromeWeb, scrollAreaFrame: chromeWeb) == chromeRect,
+        "100%-zoom AXWebArea == AXScrollArea stays unchanged"
+    )
+    let scrolledWeb = CGRect(x: 430, y: 830, width: 1475, height: 4000)
+    let scrolledViewport = CGRect(x: 430, y: 830, width: 1475, height: 900)
+    expect(
+        CaretLocator.mapWebAreaRectToScreen(chromeRect, webAreaFrame: scrolledWeb, scrollAreaFrame: scrolledViewport) == chromeRect,
+        "Non-isotropic scrolled AXWebArea stays unchanged"
+    )
+    let insetWeb = CGRect(x: 200, y: 180, width: 800, height: 640)
+    let insetScroll = CGRect(x: 100, y: 100, width: 1000, height: 800)
+    expect(
+        CaretLocator.mapWebAreaRectToScreen(chromeRect, webAreaFrame: insetWeb, scrollAreaFrame: insetScroll) == chromeRect,
+        "100%-zoom inset sub-frame fails origin guard and stays unchanged"
+    )
+
+    // Feishu edit-sent-message container childOfWindow -> AXWindow zoom pair (live probe values)
+    let feishuWinChild = CGRect(x: 1468, y: 320, width: 1470, height: 892)
+    let feishuWindow = CGRect(x: 1615, y: 352, width: 1617, height: 981)
+    let editMapped = CaretLocator.mapWebAreaRectToScreen(
+        CGRect(x: 2012, y: 760, width: 0, height: 17),
+        webAreaFrame: feishuWinChild,
+        scrollAreaFrame: feishuWindow
+    )
+    expect(
+        CaretLocator.isZoomedFramePair(source: feishuWinChild, target: feishuWindow)
+            && abs(editMapped.minX - 2213.4) < 0.5
+            && abs(editMapped.minY - 835.9) < 0.5,
+        "Feishu edit-message AXWindow zoom pair maps coordinates cleanly to screen points"
+    )
+
+    // QQ empty AXTextArea fallback
+    let wideScreens = [NSRect(x: 0, y: 0, width: 3360, height: 1890)]
+    if let qqAnchor = CaretLocator.estimatedEmptyTextAreaCaret(
+        elementAXFrame: CGRect(x: 2769, y: 1420, width: 580, height: 137),
+        primaryScreenHeight: 1890,
+        screenFrames: wideScreens
+    ) {
+        expect(abs(qqAnchor.point.x - 2789) < 0.01 && abs(qqAnchor.point.y - (1890 - 1434)) < 0.01,
+               "empty AXTextArea fallback anchors at leading top-line padding instead of toolbar clock")
+        expect(abs(qqAnchor.height - 18) < 0.01, "empty AXTextArea fallback derives 18pt line height")
+    } else {
+        expect(false, "valid QQ empty AXTextArea should resolve")
+    }
+    expect(
+        CaretLocator.estimatedEmptyTextAreaCaret(
+            elementAXFrame: CGRect(x: 2769, y: 1420, width: 10, height: 10),
+            primaryScreenHeight: 1890,
+            screenFrames: wideScreens
+        ) == nil,
+        "tiny container rejected by empty AXTextArea estimator"
+    )
+    expect(
+        CaretLocator.estimatedEmptyTextAreaCaret(
+            elementAXFrame: CGRect(x: -500, y: -500, width: 580, height: 137),
+            primaryScreenHeight: 1890,
+            screenFrames: wideScreens
+        ) == nil,
+        "off-screen empty AXTextArea rejected"
+    )
+
+    if let qqShort = CaretLocator.estimatedFirstLineTextAreaCaret(
+        text: "abc",
+        caretUTF16Location: 3,
+        elementAXFrame: CGRect(x: 2769, y: 1420, width: 580, height: 137),
+        primaryScreenHeight: 1890,
+        screenFrames: wideScreens
+    ) {
+        expect(qqShort.point.x > 2789 + 10, "QQ short 1-3 char fallback advances X past empty padding")
+    } else {
+        expect(false, "QQ 1-3 char first-line fallback should resolve")
+    }
+    expect(
+        CaretLocator.estimatedFirstLineTextAreaCaret(
+            text: "hi\nabc",
+            caretUTF16Location: 6,
+            elementAXFrame: CGRect(x: 2769, y: 1420, width: 580, height: 137),
+            primaryScreenHeight: 1890,
+            screenFrames: wideScreens
+        ) == nil,
+        "multi-line text rejected by first-line AXTextArea fallback"
+    )
+
+    // Antigravity empty rich-text paragraph block fallback (live probe values)
+    let agFrame = CGRect(x: 2127, y: 1745, width: 758, height: 40)
+    if let agBlock = CaretLocator.validatedSingleLineBlockCaret(
+        fromAXRect: CGRect(x: 2135, y: 1753, width: 742, height: 24),
+        elementAXFrame: agFrame,
+        primaryScreenHeight: 1890,
+        screenFrames: wideScreens
+    ) {
+        expect(abs(agBlock.point.x - 2135) < 0.01 && abs(agBlock.point.y - (1890 - 1765)) < 0.01,
+               "single-line rich block anchors at leading X and vertical midY")
+        expect(abs(agBlock.height - 24) < 0.01, "single-line rich block preserves line height")
+    } else {
+        expect(false, "valid Antigravity single-line block should resolve")
+    }
+    expect(
+        CaretLocator.validatedSingleLineBlockCaret(
+            fromAXRect: CGRect(x: 2769, y: 1394, width: 580, height: 163),
+            elementAXFrame: CGRect(x: 2769, y: 1420, width: 580, height: 137),
+            primaryScreenHeight: 1890,
+            screenFrames: wideScreens
+        ) == nil,
+        "tall multi-line container rect rejected by single-line block fallback"
+    )
+    expect(
+        CaretLocator.validatedSingleLineBlockCaret(
+            fromAXRect: CGRect(x: 100, y: 1753, width: 742, height: 24),
+            elementAXFrame: agFrame,
+            primaryScreenHeight: 1890,
+            screenFrames: wideScreens
+        ) == nil,
+        "single-line block outside elementAXFrame rejected"
+    )
+
+    // Sidebar tabs sanity check
+    expect(SettingsTab.allCases.count == 6, "Option A sidebar has 6 top-level categories")
+    expect(
+        SettingsTab.allCases.allSatisfy { L10n.t($0.titleKey) != $0.titleKey },
+        "All sidebar tab L10n titleKeys resolve"
+    )
+}
+
+func testTypingParticleSystem() {
+    let ps = ParticleSystem()
+    expect(ps.typingPopMode == TypingPopMode.burst.rawValue, "ParticleSystem defaults to burst pop mode")
+    expect(ps.typingParticlesEnabled == false, "ParticleSystem defaults to characters only without triangle co-spawn")
+
+    // Default burst mode: spawns 4 outward-moving character particles matching click shards.
+    ps.addKeystroke(at: SIMD2(300, 400), text: "K")
+    expect(ps.pendingKeys.count == 1 && ps.hasVisibleContent(), "queued keystroke makes particle system active")
+    ps.update(now: 100.0)
+    expect(ps.keyGlyphs.count == FXSettings.defaultTypingBurstCount, "burst mode spawns multiple character particles")
+    expect(ps.shards.isEmpty, "default typing does not emit triangle shards unless enabled")
+    expect(ps.bursts.isEmpty, "disk and rings suppressed by default")
+
+    let beforeMove = ps.keyGlyphs.map(\.position)
+    ps.update(now: 100.03)
+    let movedOutward = zip(beforeMove, ps.keyGlyphs.map(\.position)).allSatisfy { a, b in
+        simd_distance(a, b) > 0.01
+    }
+    expect(movedOutward, "burst character particles fly outward over time")
+
+    // Optional triangle shard co-spawn + optional typing disk & rings.
+    ps.typingParticlesEnabled = true
+    ps.typingDiskEnabled = true
+    ps.typingRingEnabled = true
+    ps.typingRingScale = 1.4
+    ps.typingDiskLifetimeMs = 250
+    ps.typingRingLifetimeMs = 700
+    ps.addKeystroke(at: SIMD2(320, 420), text: "A")
+    ps.update(now: 100.06)
+    expect(ps.shards.count == BAEffect.shards.clickCount, "co-spawn emits triangle shards alongside characters")
+    expect(ps.bursts.count == 1 && ps.bursts[0].isTyping && ps.bursts[0].showDisk && ps.bursts[0].showRings, "optional typing disk and rings spawn when enabled")
+
+    // Single pop-up mode remains available as an option.
+    ps.clear()
+    ps.typingPopMode = TypingPopMode.single.rawValue
+    ps.typingParticlesEnabled = false
+    ps.typingDiskEnabled = false
+    ps.typingRingEnabled = false
+    ps.typingPopDistance = 40
+    ps.addKeystroke(at: SIMD2(300, 400), text: "S")
+    ps.update(now: 100.10)
+    expect(ps.keyGlyphs.count == 1 && ps.keyGlyphs[0].mode == .single, "single mode spawns 1 upward character")
+    ps.update(now: 100.13)
+    expect(ps.keyGlyphs[0].currentPosition.y > 400, "single mode rises upward in AppKit coordinates")
+
+    ps.clear()
+    expect(!ps.hasActiveParticles() && ps.keyGlyphs.isEmpty && ps.pendingKeys.isEmpty, "clear drops keyGlyphs and pendingKeys")
+}
+
+func testTypingSettingsAndColorPresets() {
+    let defaults = FXSettings()
+    expect(defaults.typingEffectEnabled == false, "typingEffectEnabled defaults to false")
+    expect(defaults.typingPopMode == TypingPopMode.burst.rawValue, "typingPopMode defaults to burst")
+    expect(defaults.typingParticlesEnabled == false, "typingParticlesEnabled defaults to false")
+    expect(defaults.typingDiskEnabled == false, "typingDiskEnabled defaults to false")
+    expect(defaults.typingRingEnabled == false, "typingRingEnabled defaults to false")
+    expect(defaults.typingBurstCount == BAEffect.shards.clickCount, "typingBurstCount matches clickCount (4)")
+    expect(approx(defaults.typingSpreadScale, defaults.clickShardSpreadScale), "typingSpreadScale matches click spread default")
+    expect(defaults.typingFlickerEnabled == defaults.shardFlickerEnabled, "typingFlickerEnabled matches shard flicker default")
+    expect(approx(defaults.typingOpacity, defaults.triangleOpacity), "typingOpacity matches default triangleOpacity (1.0)")
+    expect(approx(defaults.typingLifetimeMs, defaults.clickShardLifetimeMs), "typingLifetimeMs matches default clickShardLifetimeMs (650)")
+    expect(approx(defaults.typingCaretOffsetY, 0.0), "typingCaretOffsetY defaults to 0.0")
+    expect(approx(defaults.typingDiskScale, defaults.diskScale), "typingDiskScale defaults to diskScale")
+    expect(approx(defaults.typingRingScale, defaults.ringScale), "typingRingScale defaults to ringScale")
+    expect(defaults.typingFontName.isEmpty, "typingFontName defaults to system font")
+    expect(defaults.typingFontStyle == TypingFontStyle.bold.rawValue, "typingFontStyle defaults to bold")
+    expect(defaults.typingCompatElectron == true, "typingCompatElectron defaults to true")
+    expect(defaults.typingEnhancedAXEnabled == true, "typingEnhancedAXEnabled defaults to true")
+    expect(
+        Set(defaults.typingEnhancedAXApps.map(\.bundleIdentifier)) == Set([
+            "com.google.Chrome",
+            "org.mozilla.firefox",
+            "com.electron.lark",
+            "com.openai.codex"
+        ]),
+        "typingEnhancedAXApps pre-populates Chrome, Firefox, Lark, and Codex"
+    )
+
+    let fragment = Data(##"{"typingEffectEnabled":true,"typingPopMode":"single","typingBurstCount":99,"typingFlickerEnabled":false,"typingCaretOffsetY":-5.0,"typingFontSize":200,"typingOpacity":2.0,"typingColor":"#123456","typingColorMode":"solid","typingDiskColor":"#FF00AA","typingDiskColorMode":"solid","typingRingColor":"#00FFAA","typingRingColorMode":"solid","typingDiskScale":5.0,"typingRingScale":0.01,"typingCompatChromium":false,"typingCompatElectron":false,"typingCompatFirefox":true,"typingEnhancedAXEnabled":false,"typingEnhancedAXApps":[{"bundleIdentifier":"com.custom.app","displayName":"CustomApp","path":"/Applications/CustomApp.app"}]}"##.utf8)
+    let decoded = try! JSONDecoder().decode(FXSettings.self, from: fragment)
+    expect(decoded.typingEffectEnabled == true && decoded.typingPopMode == TypingPopMode.single.rawValue, "typing mode decodes")
+    expect(decoded.typingCompatElectron == false && decoded.typingEnhancedAXEnabled == false, "typing compat toggles decode and ignore legacy keys")
+    expect(decoded.typingEnhancedAXApps.count == 1 && decoded.typingEnhancedAXApps[0].bundleIdentifier == "com.custom.app", "typingEnhancedAXApps decodes custom list")
+
+    do {
+        let tmpAppRoot = FileManager.default.temporaryDirectory.appendingPathComponent("ba-click-enhanced-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpAppRoot) }
+        let fakeApp = tmpAppRoot.appendingPathComponent("ProbeEditor.app")
+        let contentsDir = fakeApp.appendingPathComponent("Contents")
+        try FileManager.default.createDirectory(at: contentsDir, withIntermediateDirectories: true)
+        let plist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>CFBundleIdentifier</key><string>com.example.probeeditor</string>
+            <key>CFBundleName</key><string>ProbeEditor</string>
+        </dict>
+        </plist>
+        """
+        try plist.data(using: .utf8)?.write(to: contentsDir.appendingPathComponent("Info.plist"))
+
+        let store = SettingsStore()
+        let initialCount = store.model.typingEnhancedAXApps.count
+        store.addTypingEnhancedAXApps(from: [fakeApp])
+        expect(
+            store.model.typingEnhancedAXApps.count == initialCount + 1
+                && store.model.typingEnhancedAXApps.contains(where: { $0.bundleIdentifier == "com.example.probeeditor" }),
+            "SettingsStore adds user-chosen app to typingEnhancedAXApps"
+        )
+        store.removeTypingEnhancedAXApp(id: "com.example.probeeditor")
+        expect(
+            !store.model.typingEnhancedAXApps.contains(where: { $0.bundleIdentifier == "com.example.probeeditor" }),
+            "SettingsStore removes app from typingEnhancedAXApps"
+        )
+        store.removeTypingEnhancedAXApp(id: "com.google.Chrome")
+        store.resetTypingEnhancedAXApps()
+        expect(
+            store.model.typingEnhancedAXApps == FXSettings.defaultTypingEnhancedAXApps,
+            "SettingsStore resetTypingEnhancedAXApps restores default list"
+        )
+    } catch {
+        expect(false, "typingEnhancedAXApps store test failed: \(error)")
+    }
+    expect(decoded.typingBurstCount == FXSettings.typingBurstCountMax, "typingBurstCount clamps to max")
+    expect(decoded.typingFlickerEnabled == false, "typingFlickerEnabled decodes")
+    expect(approx(decoded.typingCaretOffsetY, FXSettings.typingCaretOffsetYMin), "typingCaretOffsetY clamps to min")
+    expect(approx(decoded.typingFontSize, FXSettings.typingFontSizeMax), "typingFontSize clamps to max")
+    expect(approx(decoded.typingOpacity, 1.0), "typingOpacity clamps to 1.0")
+    expect(approx(decoded.typingDiskScale, FXSettings.clickScaleMax), "typingDiskScale clamps to max")
+    expect(approx(decoded.typingRingScale, FXSettings.clickScaleMin), "typingRingScale clamps to min")
+    expect(decoded.typingColor == "#123456" && decoded.typingColorMode == "solid", "typing color fields decode")
+    expect(decoded.typingDiskColor == "#FF00AA" && decoded.typingRingColor == "#00FFAA", "typing disk/ring colors decode")
+
+    var config = ColorConfiguration.capture(from: decoded)
+    expect(config.typingColor == "#123456" && config.typingDiskColor == "#FF00AA" && config.typingRingColor == "#00FFAA", "ColorConfiguration captures typing & typing disk/ring colors")
+    config.typingColor = "#ABCDEF"
+    config.typingDiskColor = "#112233"
+    config.typingRingColor = "#445566"
+    var target = FXSettings()
+    target.typingFontSize = 48
+    target.typingDiskScale = 1.3
+    config.apply(to: &target)
+    expect(target.typingColor == "#ABCDEF" && target.typingDiskColor == "#112233" && target.typingRingColor == "#445566", "ColorConfiguration applies typing & typing disk/ring colors")
+    expect(approx(target.typingFontSize, 48) && approx(target.typingDiskScale, 1.3), "ColorConfiguration preserves non-color typing settings")
+}
+
+func testGlyphTextureCache() {
+    let mask = GlyphTextureCache.rasterizeMask(
+        text: "T",
+        fontName: TypingFontPreset.system.rawValue,
+        style: .bold,
+        fontSize: 36,
+        backingScale: 2
+    )
+    expect(mask != nil, "CoreText rasterizes glyph mask")
+    if let mask {
+        expect(mask.width > 8 && mask.height > 8, "rasterized glyph has non-trivial dimensions")
+        let halfH = mask.height / 2
+        var topSum = 0
+        var bottomSum = 0
+        for y in 0..<halfH {
+            for x in 0..<mask.width {
+                topSum += Int(mask.pixels[y * mask.width + x])
+            }
+        }
+        for y in halfH..<mask.height {
+            for x in 0..<mask.width {
+                bottomSum += Int(mask.pixels[y * mask.width + x])
+            }
+        }
+        expect(topSum > bottomSum, "upright glyph 'T' has heavier coverage in top rows (row 0 = v=0 = top)")
+    }
+
+    for sym in ["⌘", "⌃", "⌥", "⌘C", "⏎", "␣", "©"] {
+        let symMask = GlyphTextureCache.rasterizeMask(
+            text: sym,
+            fontName: TypingFontPreset.system.rawValue,
+            style: .bold,
+            fontSize: 24,
+            backingScale: 2
+        )
+        let hasInk = symMask?.pixels.contains(where: { $0 > 0 }) ?? false
+        expect(hasInk, "symbol '\(sym)' rasterizes with non-zero ink")
+    }
+    if let single = GlyphTextureCache.rasterizeMask(text: "A", fontName: "", style: .bold, fontSize: 24, backingScale: 2),
+       let combo = GlyphTextureCache.rasterizeMask(text: "⌘C", fontName: "", style: .bold, fontSize: 24, backingScale: 2) {
+        expect(combo.width > single.width, "shortcut combo '⌘C' rasterizes wider than single character")
+    }
+
+    if let device = MTLCreateSystemDefaultDevice() {
+        let cache = GlyphTextureCache(device: device, maxEntries: 3)
+        let g1 = cache.glyph(for: "A", fontName: "", style: .bold, fontSize: 24, backingScale: 2)
+        expect(g1 != nil && cache.count == 1, "cache creates Metal R8 texture")
+        let _ = cache.glyph(for: "B", fontName: "", style: .bold, fontSize: 24, backingScale: 2)
+        let _ = cache.glyph(for: "C", fontName: "", style: .bold, fontSize: 24, backingScale: 2)
+        // Touch "A" so "B" becomes the least-recently-used entry before inserting "D".
+        let g1Hit = cache.glyph(for: "A", fontName: "", style: .bold, fontSize: 24, backingScale: 2)
+        let _ = cache.glyph(for: "D", fontName: "", style: .bold, fontSize: 24, backingScale: 2)
+        let aRetained = cache.glyph(for: "A", fontName: "", style: .bold, fontSize: 24, backingScale: 2)
+        expect(cache.count == 3, "LRU cache stays bounded at maxEntries")
+        expect(g1Hit?.texture === g1?.texture && aRetained?.texture === g1?.texture, "O(1) LRU touch keeps accessed entry cached while evicting oldest")
+    }
+}
+
 testBAEval()
 testParticleSystem()
 testThemeSampler()
@@ -2280,6 +2994,11 @@ testGlobalColorOffset()
 testColorPresets()
 testLogicalPointScaling()
 testTrailCurveSmoothing()
+testTypingKeyFilter()
+testCaretLocatorValidation()
+testTypingParticleSystem()
+testTypingSettingsAndColorPresets()
+testGlyphTextureCache()
 testUpToDateLabel()
 testAutoCheckThrottle()
 testHomebrewInstallDetection()

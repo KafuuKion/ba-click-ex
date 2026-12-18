@@ -1,52 +1,56 @@
 # BA Click for macOS
 
-A native macOS (**Swift + Metal**) **Blue Archive** click effect and cursor trail overlay, built with original game textures and an adaptive Metal compute bloom pipeline.
+原生 macOS（Swift + Metal）**蔚蓝档案（Blue Archive）** 鼠标点击特效、指针尾迹与打字按键特效悬浮层。
 
-> Forked from [HarryHello/ba-click-mac](https://github.com/HarryHello/ba-click-mac) (originally inspired by [ba-click-fx](https://github.com/CialloKing/ba-click-fx)). Current version: **v2.3.0** · [Compare with upstream](https://github.com/HarryHello/ba-click-mac/compare/main...KafuuKion:ba-click-mac:main)
-
----
-
-## Key Differences from Upstream & Main Features
-
-### 1. v2.x High-Efficiency Architecture / 架构级低功耗与高性能重构
-- **Compute Bloom & Minimal Geometry**: Consolidates bloom prefilter, downsample, and upsample into a single Metal Compute Command Encoder with `rg11b10Float` HDR targets, analytic polar ring quads (6 vertices per ring instead of 4,608), 32-byte compacted `TexturedVertex`, and tight bounding-quad bloom compositing.
-- **On-Demand Motion Wake**: Unloads global mouse-move monitors while the vsync `CADisplayLink` is active and stops rendering cleanly when idle (`~0%` idle CPU, `~5%` active trail CPU on Apple Silicon).
-- **PID-Diffing Capture Detection**: Uses incremental `proc_listallpids` caching instead of repeated full process enumeration, eliminating capture-monitor CPU overhead.
-
-### 2. Visual & HiDPI Rendering Enhancements / 视觉与分辨率适配优化
-- **Alias-Free Diagonal Outer Glow**: Uses 2× logical-resolution HDR scene supersampling, the 13-tap Jimenez downsample filter, and 9-tap tent upsampling/compositing to eliminate stair-stepped glow aliasing along shallow diagonal cursor paths (`1°–30°`, `60°–89°`).
-- **Refresh-Rate-Locked Continuous Slow Trail**: Appends live cursor samples at the configured refresh rate (`30/60/120/240 Hz`) regardless of how slowly the pointer moves, keeping trails unbroken and continuously attached to the cursor.
-- **Centripetal Catmull-Rom Trail Smoothing**: Optional **Smooth Trail Curves** (`尾迹平滑`) switch interpolates curved cursor paths and circular strokes without loops, cusps, or extra memory allocation.
-- **True Logical-Point Display Scaling**: Scales effects in logical display points (`1.0×`) instead of fixed physical pixel height normalization, so rendered size adapts naturally across different HiDPI display modes (e.g., `1920×1080 HiDPI` vs `3840×2160 HiDPI`).
-- **Decoupled Highlight & Outer Glow Controls**: Independent **Click Highlight Intensity**, **Trail Highlight Intensity**, **Click Glow Intensity**, **Trail Glow Intensity**, **Glow Spread Radius**, and **Overall Glow Strength**.
-
-### 3. Advanced Color System & Presets / 颜色系统与预设管理
-- **Color Presets (`颜色预设`)**: Save complete color snapshots (all per-part colors, button overrides, and global HSV offset), rename them (numeric defaults), update in place, or switch presets **without altering any size, timing, or behavior settings**.
-- **Global HSV Color Offset (`全局颜色偏移`)**: Shift Hue (`-180°…180°`), Saturation (`-1…+1`), and Brightness (`-1…+1`) across all effects non-destructively without editing individual part colors.
-- **Per-Part Independent Colors**: Configure Trail, Glow, Click Disk, Click Ring, and Particles independently using Original, Solid, Gradient, Weighted Random palettes, or Random Hue (with saturation, brightness, and sample stride).
-- **Right/Middle-Click Overrides & Continuous Hold Effects**: Independent right/middle-click color modes including HSV Offset with per-button toggles to apply offsets smoothly to particles and trails while held; optional continuous particles while holding (`0–5×` rate) and hold-only modes for trail or particles.
-- **System Color Picker + Unified Hex Input**: Native `NSColorWell` paired with `#RRGGBB` text input and full clipboard/undo shortcuts (`⌘A/C/X/V/Z/⇧⌘Z`) across all panel fields.
-
-### 4. macOS Integration & Customization / 系统集成与定制能力
-- **Custom SVG Particle Themes**: Import SVGs with per-asset enable toggles, spawn weights, size multipliers, and rotation angles.
-- **Screenshot & Capture Friendly**: Excluded from captures (`sharingType = .none`), positioned at window level `103` to avoid Snipaste window detection, and automatically steps out of the window stack when macOS screenshot UI opens.
-- **Reorganized Native Glass Panel**: Grouped by feature (`General`, `Color Presets`, `Global Color Offset`, `Click Effect`, `Click Disk`, `Click Ring`, `Trail`, `Glow`, `Particles`, `Particle Theme`, `Updates`); reopening the app surfaces settings directly without spawning duplicate overlays.
-- **Utility Controls**: Per-app disable list (with `.app` drag-and-drop), AC-power-only battery saver, optional click statistics counter, Launch at Login, `zh` / `en` / `ja` localization, and GitHub Releases self-updater pointed at this repository.
+> 基于 [HarryHello/ba-click-mac](https://github.com/HarryHello/ba-click-mac) 二次开发 · 当前版本：**v2.4.0** · [与上游对比](https://github.com/HarryHello/ba-click-mac/compare/main...KafuuKion:ba-click-mac:main)
 
 ---
 
-## Install & Build / 安装与构建
+## 与上游的差异 & 本版独有功能
 
-### Prebuilt Releases
-Download `arm64` (Apple Silicon) or `x64` (Intel) DMGs from [GitHub Releases](https://github.com/KafuuKion/ba-click-mac/releases/latest), drag **BA Click** into `/Applications`, and allow the self-signed app on first launch (**Right-click → Open**, or **System Settings → Privacy & Security → Open Anyway**).
+### 极致省电与流畅度
+- **极低资源占用**：静默待机几乎不占 CPU（约 `0%`），持续移动与点击拖尾时在 Apple Silicon 上仅约 `5%` CPU。
+- **不拖慢系统操作**：高负载下切换窗口或应用依然跟手流畅，无延迟卡顿。
+- **按电池状态自动启停**：支持「仅连接电源时启用」，离电自动静音省电。
 
-- Requires **macOS 14+** with Metal support.
+### 更细腻的视觉与屏幕适配
+- **尾迹曲线平滑**：画圈和快速转弯时自动圆润过渡，消除折线生硬拐角（可开关）。
+- **慢速移动不断线**：无论鼠标移动多慢，尾迹都会按刷新率（`30/60/120/240 Hz`）实时紧跟指针。
+- **无锯齿斜向外发光**：消除小角度斜向拖动时的发光阶梯锯齿，线条干净柔和。
+- **多分辨率尺寸一致**：在不同 HiDPI 缩放比例或外接显示器之间，特效视觉大小始终协调一致。
+- **独立高光与外发光控制**：点击与尾迹各自独立调节本体高光、外发光强度、扩散半径与总辉光强度。
 
-### Build from Source & Test
+### 打字按键弹出特效（本版独有，默认关闭）
+- **光标处实时弹出**：打字时在输入光标位置弹出按键字符、组合快捷键（如 `⌘C`、`⌘A`、`⌃`、`⌥`）及功能键（如 `⏎`、`␣`、`⌫`）；无输入框、密码框或游戏/绘图界面自动静默不打扰。
+- **多种呈现风格**：默认以粒子散射形式多个弹出，也可切换为单字符上浮；支持字符闪烁，并可自由搭配三角粒子、点击圆盘与点击弧光（各自独立调大小、时长与颜色）。
+- **字体与位置可调**：支持系统字体或本机任意已安装字体、字重/斜体、字号、透明度、弹出数量/幅度及光标垂直偏移微调。
+- **主流应用开箱即用**：适配原生应用、Chrome、Firefox，以及飞书、QQ、Codex、Claude、Antigravity 等 Electron 应用，并提供可自定义的「增强兼容应用列表」（支持拖入 `.app`）。
+
+### 自由配色与预设管理
+- **颜色预设**：一键保存当前全部颜色配置，随时切换整套配色，**不会改动尺寸、时长或功能开关**；支持自定义改名。
+- **全局颜色偏移**：无需逐项修改颜色，直接通过色相、饱和度、明度滑块整体微调所有特效配色。
+- **各部件独立配色**：尾迹、外发光、点击圆盘、点击弧光、粒子与打字字符均可分别设为原版、单色、渐变、随机调色板或随机色相。
+- **右键 / 中键专属效果**：支持独立配色或基于左键叠加颜色偏移（可同步作用到按住期间的粒子与尾迹，切换平滑不断线）；支持按住鼠标持续生成粒子，以及「仅按住时显示尾迹 / 粒子」模式。
+- **自定义粒子主题**：支持导入自定义 SVG 图标作为粒子，可逐项开关并调整出现权重、大小与旋转角度。
+
+### 原生 macOS 体验
+- **全新侧边栏设置面板**：适配 macOS 26/27 Liquid Glass 风格，按「通用 / 配色与主题 / 点击效果 / 尾迹与辉光 / 粒子特效 / 打字特效」6 大分类清晰排布。
+- **截图与录屏友好**：自动避开系统截屏与 Snipaste 等工具的窗口识别，不抢占焦点。
+- **实用小功能**：按应用禁用列表（支持拖入 `.app`）、点击次数统计、开机自启、中文 / English / 日本語 界面、应用内检查更新，配置自动保存在标准目录 `~/Library/Application Support/BA Click/settings.json`。
+
+---
+
+## 安装与使用
+
+### 直接下载
+前往 [GitHub Releases](https://github.com/KafuuKion/ba-click-mac/releases/latest) 下载对应芯片版本（`arm64` 适用于 Apple Silicon，`x64` 适用于 Intel）的 DMG，拖入 `/Applications` 即可。
+
+- 系统要求：**macOS 14 及以上**。
+- 首次打开自签名应用：右键点击应用选择 **打开**，或在 **系统设置 → 隐私与安全性** 中点击 **仍要打开**。
+- 如需开启「打字特效」，按设置面板提示授予辅助功能权限即可（关闭该功能时无需授权）。
+
+### 本地构建
 ```bash
-./build.sh --app    # Build build/BaClickMac.app
-./build.sh          # Build CLI binary at .build/ba-click-mac
-./test.sh           # Run unit & shader compilation tests
+./build.sh --app    # 构建应用至 build/BaClickMac.app
+./test.sh           # 运行单元测试
 ```
-
-User settings are persisted automatically via the settings panel to `~/Library/Application Support/BA Click/settings.json` (existing `~/.ba-click-mac-settings.json` is migrated automatically; a local `settings.json` override beside the binary or working directory takes precedence if present).

@@ -14,6 +14,7 @@
   "bloomBoost": 1.2,
   "enabled": true,
   "trailAlwaysVisible": true,
+  "trailSmoothingEnabled": true,
   "rightClickEnabled": true,
   "middleClickEnabled": true,
   "powerConnectedOnly": false,
@@ -62,5 +63,35 @@
   "particleHueValue": 1.0,
   "themeAssets": [],
   "disabledApps": [],
+  "globalHueOffset": 0,
+  "globalSaturationOffset": 0,
+  "globalValueOffset": 0,
+  "typingEffectEnabled": false,
+  "typingPopMode": "burst",
+  "typingCaretOffsetY": 0.0,
+  "typingCompatElectron": true,
+  "typingEnhancedAXEnabled": true,
+  "typingEnhancedAXApps": [
+    {
+      "bundleIdentifier": "com.google.Chrome",
+      "displayName": "Google Chrome",
+      "path": "/Applications/Google Chrome.app"
+    },
+    {
+      "bundleIdentifier": "org.mozilla.firefox",
+      "displayName": "Firefox",
+      "path": "/Applications/Firefox.app"
+    },
+    {
+      "bundleIdentifier": "com.electron.lark",
+      "displayName": "Lark / 飞书",
+      "path": "/Applications/Lark.app"
+    },
+    {
+      "bundleIdentifier": "com.openai.codex",
+      "displayName": "ChatGPT / Codex",
+      "path": "/Applications/ChatGPT.app"
+    }
+  ],
   "refreshRate": 60
 }

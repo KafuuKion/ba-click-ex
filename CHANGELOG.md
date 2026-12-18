@@ -6,6 +6,19 @@ All notable changes to **BA Click** — the native macOS (Swift + Metal) version
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-18
+
+### Added / 新增
+- **打字按键字符弹出特效（`typingEffectEnabled`，默认关闭）**：新增「打字特效」分组。开启并授予辅助功能权限后，打字时实时在当前文本框光标位置弹出按键字符、组合键与功能键（支持 `⌘`/`⌃`/`⌥` 修饰键、`⌘C`/`⌘A`/`⇧⌘Z` 等快捷键、`⏎`/`␣`/`⌫`/`⇥`/方向键等编辑键及 `⌥` 特殊符号，按住 `⇧` 仍仅显示实际输入字符），并在无有效文本框、密码框或非文本界面（如游戏、画布、网页快捷键）时静默忽略。支持自定义：
+  - **两种弹出形式**：默认「粒子散射（多字符）」，字符直接以三角粒子相同的扩散物理、时间轴与色彩曲线多个弹出；也可切换为「单字符上浮」模式；
+  - **独立联动开关**：同时弹出三角粒子（默认关闭）、弹出点击圆盘（默认关闭，支持独立大小/不透明度/时长/完整颜色方案）、弹出点击弧光（默认关闭，支持独立大小/时长/完整颜色方案）；
+  - **弹出字符闪烁**：独立开关控制字符闪烁及闪烁持续时间与频率（默认与三角粒子一致）；
+  - **Chrome / 飞书 / QQ / Codex / Firefox 等应用光标兼容**：自动识别 Electron/Chromium 应用并默认开启轻量 `AXManualAccessibility`；同时提供可配置的「增强兼容应用列表（`AXEnhancedUserInterface`）」（默认包含 Google Chrome、Firefox、Lark/飞书、ChatGPT/Codex，支持拖入/选择自定义 `.app` 或恢复默认），修复 Blink/Gecko `AXTextMarkerRange` 标记解析与缩放窗口/窗格（如飞书主聊天框与编辑已发消息窗格）的 `AXWebArea`/`AXWindow` 屏幕坐标映射，校准原生 AppKit `NSTextView` 零长度 `AXBoundsForRange` 垂直偏移，修复 QQ 空输入框光标逸出与起始左偏，并微调 Chrome 地址栏等单行 `AXTextField` 光标位置估算；
+  - **macOS 26/27 Liquid Glass 左侧栏导航设置面板**：采用原生 SwiftUI `NavigationSplitView` + `.listStyle(.sidebar)` + 紧凑统一工具栏（`.unifiedCompact`）重排「通用」「配色与主题」「点击效果」「尾迹与辉光」「粒子特效」「打字特效」6 个设置页面，移除旧版手动标题栏模糊与玻璃反射容器，轻量稳定并自动适配 macOS 26/27 Liquid Glass 视觉风格；
+  - **打字、切换应用与渲染性能优化**：切窗/切应用不再触发全屏遮罩 `setFrame(display: true)` 与无条件置顶重排，并将 `CAMetalLayer.maximumDrawableCount` 设为 `2`（配合线程安全 `isFrameInFlight`）减少高负载下的合成排队迟滞；原生文本控件跳过冗余标记树/缩放框架 AX IPC 并缓存 0.4s 缩放变换；`GlyphTextureCache` 升级为 O(1) tick LRU 并复用灰度色彩空间；非打字帧跳过字符批次遍历与纹理滞留；
+  - **字体与排版**：系统默认 / 等宽 / 圆体 / 衬线及已安装字体族，常规 / 粗体 / 斜体 / 粗斜体，字体大小、不透明度、持续时间、弹出字符数/扩散幅度或上浮距离，以及按光标高度比例微调的光标垂直偏移（默认 `0.00`）；
+  - **完整字符颜色方案**：原版（同三角粒子白闪至 `#5FC5FF`） / 单色 / 渐变 / 随机 / 随机色相，支持全局颜色偏移与颜色预设保存/切换。
+
 ## [2.3.1] - 2026-12-18
 
 ### Fixed / 修复

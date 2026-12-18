@@ -180,6 +180,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let trailPipeline: MTLRenderPipelineState
     private let trianglePipeline: MTLRenderPipelineState
     private let svgPipeline: MTLRenderPipelineState
+    private let glyphPipeline: MTLRenderPipelineState
     private let bloomAddPipeline: MTLRenderPipelineState
     private let prefilterPipeline: MTLComputePipelineState
     private let downsamplePipeline: MTLComputePipelineState
@@ -202,18 +203,19 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// `view.currentDrawable` (CAMetalLayer waits up to ~1s for a free
     /// drawable when the pool is exhausted) — which freezes sampling and lets
     /// the trail head lag the cursor. Callers skip the frame instead.
-    ///
-    /// Written from Metal's completion queue, read from the main thread; a
-    /// word-sized Bool store is effectively atomic on our targets.
-    /// True while the previous frame's command buffer is still executing on
-    /// the GPU. Starting another frame then risks blocking the main thread in
-    /// `view.currentDrawable` (CAMetalLayer waits up to ~1s for a free
-    /// drawable when the pool is exhausted) — which freezes sampling and lets
-    /// the trail head lag the cursor. Callers skip the frame instead.
-    ///
-    /// Written from Metal's completion queue, read from the main thread; a
-    /// word-sized Bool store is effectively atomic on our targets.
-    private(set) var isFrameInFlight = false
+    private let inFlightLock = NSLock()
+    private var _isFrameInFlight = false
+    var isFrameInFlight: Bool {
+        inFlightLock.lock()
+        defer { inFlightLock.unlock() }
+        return _isFrameInFlight
+    }
+
+    private func setFrameInFlight(_ inFlight: Bool) {
+        inFlightLock.lock()
+        _isFrameInFlight = inFlight
+        inFlightLock.unlock()
+    }
     /// Fraction of NATIVE pixels the bloom/scene textures render at. The
     /// core particles are ALWAYS drawn at full drawable resolution (the
     /// bloom-add pass takes its glow solely from the pyramid texture), so
@@ -276,6 +278,21 @@ final class Renderer: NSObject, MTKViewDelegate {
         var particleStart = SIMD3<Float>(repeating: 255)
         var particleEnd = SIMD3<Float>(repeating: 255)
 
+        var typingMode: TrailColorMode = .original
+        var typingIsSampled = false
+        var typingStart = SIMD3<Float>(repeating: 255)
+        var typingEnd = SIMD3<Float>(repeating: 255)
+
+        var typingDiskMode: TrailColorMode = .original
+        var typingDiskIsSampled = false
+        var typingDiskStart = SIMD3<Float>(repeating: 255)
+        var typingDiskEnd = SIMD3<Float>(repeating: 255)
+
+        var typingRingMode: TrailColorMode = .original
+        var typingRingIsSampled = false
+        var typingRingStart = SIMD3<Float>(repeating: 255)
+        var typingRingEnd = SIMD3<Float>(repeating: 255)
+
         let originalTrailBytes: SIMD3<Float> = BAEval.color(BAEffect.trail.gradient, 0.98)
         var bloomInner: SIMD3<Float> = EffectColoring.originalBloomInner
         var bloomOuter: SIMD3<Float> = EffectColoring.originalBloomInner
@@ -300,6 +317,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let trailTexture: MTLTexture
     private var themeTextures: [String: MTLTexture] = [:]
     private var usableThemeLookup: [String: CachedThemeAsset] = [:]
+    private let glyphCache: GlyphTextureCache
+    private var glyphFontSignature: (name: String, style: String, size: Float) = ("", "", 0)
+    private var glyphVertices: [String: [TexturedVertex]] = [:]
+    private var glyphTextures: [String: MTLTexture] = [:]
+    private var backingScale: CGFloat = 2.0
     private var colorCache = ColorCache()
 
     // Reusable per-frame scratch arrays to avoid heap allocations in draw(in:).
@@ -365,6 +387,7 @@ final class Renderer: NSObject, MTKViewDelegate {
               let ringFragment = library.makeFunction(name: "ring_fragment"),
               let triangleFragment = library.makeFunction(name: "triangle_fragment"),
               let svgFragment = library.makeFunction(name: "svg_fragment"),
+              let glyphFragment = library.makeFunction(name: "glyph_fragment"),
               let trailFragment = library.makeFunction(name: "trail_fragment"),
               let trailSceneFragment = library.makeFunction(name: "trail_scene_fragment"),
               let diskSceneFragment = library.makeFunction(name: "disk_scene_fragment"),
@@ -379,6 +402,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         self.device = device
         self.commandQueue = commandQueue
+        self.glyphCache = GlyphTextureCache(device: device)
         self.bloomPixelFormat = (device.supportsFamily(.apple3) || device.supportsFamily(.mac2))
             ? .rg11b10Float
             : .rgba16Float
@@ -462,6 +486,12 @@ final class Renderer: NSObject, MTKViewDelegate {
                 device: device,
                 vertexFunction: texturedVertex,
                 fragmentFunction: svgFragment,
+                pixelFormat: view.colorPixelFormat
+            )
+            self.glyphPipeline = try Renderer.makeOverPipeline(
+                device: device,
+                vertexFunction: texturedVertex,
+                fragmentFunction: glyphFragment,
                 pixelFormat: view.colorPixelFormat
             )
             self.bloomAddPipeline = try Renderer.makeOverPipeline(
@@ -548,6 +578,21 @@ final class Renderer: NSObject, MTKViewDelegate {
         cache.particleStart = ColorHex.bytes255(settings.particleColor)
         cache.particleEnd = ColorHex.bytes255(settings.particleColorEnd)
 
+        cache.typingMode = TrailColorMode(rawValue: settings.typingColorMode) ?? .original
+        cache.typingIsSampled = EffectColoring.isSampledMode(settings.typingColorMode)
+        cache.typingStart = ColorHex.bytes255(settings.typingColor)
+        cache.typingEnd = ColorHex.bytes255(settings.typingColorEnd)
+
+        cache.typingDiskMode = TrailColorMode(rawValue: settings.typingDiskColorMode) ?? .original
+        cache.typingDiskIsSampled = EffectColoring.isSampledMode(settings.typingDiskColorMode)
+        cache.typingDiskStart = ColorHex.bytes255(settings.typingDiskColor)
+        cache.typingDiskEnd = ColorHex.bytes255(settings.typingDiskColorEnd)
+
+        cache.typingRingMode = TrailColorMode(rawValue: settings.typingRingColorMode) ?? .original
+        cache.typingRingIsSampled = EffectColoring.isSampledMode(settings.typingRingColorMode)
+        cache.typingRingStart = ColorHex.bytes255(settings.typingRingColor)
+        cache.typingRingEnd = ColorHex.bytes255(settings.typingRingColorEnd)
+
         let tints = EffectColoring.bloomTints(
             mode: settings.glowColorMode,
             startHex: settings.glowColor,
@@ -620,6 +665,37 @@ final class Renderer: NSObject, MTKViewDelegate {
         particleSystem.holdParticlesRate = settings.holdParticlesRate
         particleSystem.rightClickColor = settings.rightClickColor
         particleSystem.middleClickColor = settings.middleClickColor
+        particleSystem.typingPopMode = settings.typingPopMode
+        particleSystem.typingParticlesEnabled = settings.typingParticlesEnabled
+        particleSystem.typingDiskEnabled = settings.typingDiskEnabled
+        particleSystem.typingRingEnabled = settings.typingRingEnabled
+        particleSystem.typingBurstCount = settings.typingBurstCount
+        particleSystem.typingSpreadScale = settings.typingSpreadScale
+        particleSystem.typingLifetimeMs = Double(settings.typingLifetimeMs)
+        particleSystem.typingPopDistance = settings.typingPopDistance
+        particleSystem.typingColorMode = settings.typingColorMode
+        particleSystem.typingPalette = settings.typingPalette
+        particleSystem.typingHueSaturation = settings.typingHueSaturation
+        particleSystem.typingHueValue = settings.typingHueValue
+        particleSystem.typingDiskScale = settings.typingDiskScale
+        particleSystem.typingDiskLifetimeMs = Double(settings.typingDiskLifetimeMs)
+        particleSystem.typingDiskColorMode = settings.typingDiskColorMode
+        particleSystem.typingDiskPalette = settings.typingDiskPalette
+        particleSystem.typingDiskHueSaturation = settings.typingDiskHueSaturation
+        particleSystem.typingDiskHueValue = settings.typingDiskHueValue
+        particleSystem.typingRingScale = settings.typingRingScale
+        particleSystem.typingRingLifetimeMs = Double(settings.typingRingLifetimeMs)
+        particleSystem.typingRingColorMode = settings.typingRingColorMode
+        particleSystem.typingRingPalette = settings.typingRingPalette
+        particleSystem.typingRingHueSaturation = settings.typingRingHueSaturation
+        particleSystem.typingRingHueValue = settings.typingRingHueValue
+
+        let nextSignature = (settings.typingFontName, settings.typingFontStyle, settings.typingFontSize)
+        if glyphFontSignature != nextSignature {
+            glyphFontSignature = nextSignature
+            glyphCache.clear()
+            glyphTextures.removeAll(keepingCapacity: true)
+        }
     }
 
     func draw(in view: MTKView) {
@@ -639,17 +715,31 @@ final class Renderer: NSObject, MTKViewDelegate {
                 svgVertices.values[idx].removeAll(keepingCapacity: true)
             }
         }
+        if particleSystem.keyGlyphs.isEmpty {
+            if !glyphVertices.isEmpty {
+                glyphVertices.removeAll(keepingCapacity: false)
+            }
+            if !glyphTextures.isEmpty {
+                glyphTextures.removeAll(keepingCapacity: false)
+            }
+        } else {
+            for idx in glyphVertices.indices {
+                glyphVertices.values[idx].removeAll(keepingCapacity: true)
+            }
+        }
         trailVertices.removeAll(keepingCapacity: true)
 
         appendDisks(to: &diskVertices, colorSource: .part)
         appendRings(to: &ringVertices, colorSource: .part)
         appendShards(triangles: &triangleVertices, svgs: &svgVertices)
         appendTrail(to: &trailVertices, now: now, source: .trail)
+        appendKeyGlyphs(to: &glyphVertices, textures: &glyphTextures)
 
         // Skip all bloom work when nothing is on screen or bloom strength is zero.
         let hasContent = !diskVertices.isEmpty || !ringVertices.isEmpty ||
             !triangleVertices.isEmpty || !trailVertices.isEmpty ||
-            svgVertices.contains(where: { !$0.value.isEmpty })
+            svgVertices.contains(where: { !$0.value.isEmpty }) ||
+            glyphVertices.contains(where: { !$0.value.isEmpty })
         let clickEmitsBloom = settings.clickBloomStrength > 0.0001 && (!diskVertices.isEmpty || !ringVertices.isEmpty)
         let trailEmitsBloom = settings.trailBloomStrength > 0.0001 && !trailVertices.isEmpty
         let hasBloomContent = bloomEnabled && settings.bloomStrength > 0.0001 && (clickEmitsBloom || trailEmitsBloom)
@@ -730,6 +820,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 ring: ringVertices,
                 triangle: triangleVertices,
                 svg: svgVertices,
+                glyphs: glyphVertices,
+                glyphTextures: glyphTextures,
                 trail: trailVertices,
                 encoder: encoder
             )
@@ -773,9 +865,9 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         encoder.endEncoding()
 
-        isFrameInFlight = true
+        setFrameInFlight(true)
         commandBuffer.addCompletedHandler { [weak self] _ in
-            self?.isFrameInFlight = false
+            self?.setFrameInFlight(false)
         }
         commandBuffer.present(drawable)
         commandBuffer.commit()
@@ -935,6 +1027,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         ring: [RingVertex],
         triangle: [TexturedVertex],
         svg: [String: [TexturedVertex]] = [:],
+        glyphs: [String: [TexturedVertex]] = [:],
+        glyphTextures: [String: MTLTexture] = [:],
         trail: [TexturedVertex],
         encoder: MTLRenderCommandEncoder,
         sceneTarget: Bool = false
@@ -967,6 +1061,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             for (id, vertices) in svg {
                 guard !vertices.isEmpty, let texture = usableThemeLookup[id]?.texture ?? themeTextures[id] else { continue }
                 drawTextured(vertices: vertices, texture: texture, pipeline: svgPipeline, encoder: encoder)
+            }
+            for (key, vertices) in glyphs {
+                guard !vertices.isEmpty, let texture = glyphTextures[key] else { continue }
+                drawTextured(vertices: vertices, texture: texture, pipeline: glyphPipeline, encoder: encoder)
             }
         }
     }
@@ -1077,26 +1175,34 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     private func appendDisks(to vertices: inout [TexturedVertex], colorSource: PartColorSource) {
         for burst in particleSystem.bursts {
-            let progress = Float(burst.ageMs / max(particleSystem.diskLifetimeMs, 1))
+            guard burst.showDisk else { continue }
+            let lifetimeMs = burst.isTyping ? particleSystem.typingDiskLifetimeMs : particleSystem.diskLifetimeMs
+            let progress = Float(burst.ageMs / max(lifetimeMs, 1))
             guard progress >= 0, progress < 1 else { continue }
 
             let alpha = BAEval.number(BAEffect.disk.alphaKeys, progress)
             guard alpha > 0.01 else { continue }
 
-// disk.radius is a radius in px; the sprite size is the full width (2r) so
+            // disk.radius is a radius in px; the sprite size is the full width (2r) so
             // the disk matches the arcs' radius (both ~0.12 world units).
-            let size = BAEffect.disk.radius * 2 * settings.diskScale * BAEval.hermite(BAEffect.disk.sizeKeys, progress) * scale
+            let diskScale = burst.isTyping ? settings.typingDiskScale : settings.diskScale
+            let diskOpacity = burst.isTyping ? settings.typingDiskOpacity : settings.clickDiskOpacity
+            let size = BAEffect.disk.radius * 2 * diskScale * BAEval.hermite(BAEffect.disk.sizeKeys, progress) * scale
             let original = BAEval.color(BAEffect.disk.colorKeys, progress)
+            let isSampled = burst.isTyping ? colorCache.typingDiskIsSampled : colorCache.diskIsSampled
+            let mode = burst.isTyping ? colorCache.typingDiskMode : colorCache.diskMode
+            let startColor = burst.isTyping ? colorCache.typingDiskStart : colorCache.diskStart
+            let endColor = burst.isTyping ? colorCache.typingDiskEnd : colorCache.diskEnd
             let leftColor: SIMD3<Float>
             if colorSource == .glow, let tint = burst.glowTint {
                 leftColor = tint
-            } else if colorCache.diskIsSampled, let tint = burst.diskTint {
+            } else if isSampled, let tint = burst.diskTint {
                 leftColor = tint
             } else {
                 leftColor = Renderer.cachedPartColor(
-                    mode: colorCache.diskMode,
-                    start: colorCache.diskStart,
-                    end: colorCache.diskEnd,
+                    mode: mode,
+                    start: startColor,
+                    end: endColor,
                     original: original,
                     t: progress
                 )
@@ -1119,7 +1225,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 uvMin: SIMD2(0, 0),
                 uvMax: SIMD2(1, 1),
                 color: material,
-                particleAlpha: alpha * settings.clickDiskOpacity,
+                particleAlpha: alpha * diskOpacity,
                 to: &vertices
             )
         }
@@ -1127,23 +1233,29 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     private func appendRings(to vertices: inout [RingVertex], colorSource: PartColorSource) {
         for burst in particleSystem.bursts {
-            let progress = Float(burst.ageMs / max(particleSystem.ringLifetimeMs, 1))
+            guard burst.showRings, !burst.rings.isEmpty else { continue }
+            let lifetimeMs = burst.isTyping ? particleSystem.typingRingLifetimeMs : particleSystem.ringLifetimeMs
+            let progress = Float(burst.ageMs / max(lifetimeMs, 1))
             guard progress >= 0, progress < 1 else { continue }
 
             let sizeFactor = BAEval.hermite(BAEffect.rings.sizeKeys, progress)
             // Original Custom1.x dissolve is a linear key curve (1 -> 0 -> 1).
             let dissolve = BAEval.number(BAEffect.rings.dissolveKeys, progress)
             let original = BAEval.color(BAEffect.rings.colorKeys, progress)
+            let isSampled = burst.isTyping ? colorCache.typingRingIsSampled : colorCache.ringIsSampled
+            let mode = burst.isTyping ? colorCache.typingRingMode : colorCache.ringMode
+            let startColor = burst.isTyping ? colorCache.typingRingStart : colorCache.ringStart
+            let endColor = burst.isTyping ? colorCache.typingRingEnd : colorCache.ringEnd
             let leftColor: SIMD3<Float>
             if colorSource == .glow, let tint = burst.glowTint {
                 leftColor = tint
-            } else if colorCache.ringIsSampled, let tint = burst.ringTint {
+            } else if isSampled, let tint = burst.ringTint {
                 leftColor = tint
             } else {
                 leftColor = Renderer.cachedPartColor(
-                    mode: colorCache.ringMode,
-                    start: colorCache.ringStart,
-                    end: colorCache.ringEnd,
+                    mode: mode,
+                    start: startColor,
+                    end: endColor,
                     original: original,
                     t: progress
                 )
@@ -1709,6 +1821,140 @@ final class Renderer: NSObject, MTKViewDelegate {
         vertices.append(v3)
     }
 
+    private func appendKeyGlyphs(to batches: inout [String: [TexturedVertex]], textures: inout [String: MTLTexture]) {
+        guard !particleSystem.keyGlyphs.isEmpty, settings.typingOpacity > 0.001 else { return }
+        let style = TypingFontStyle(rawValue: settings.typingFontStyle) ?? .bold
+        let opacity = min(max(settings.typingOpacity, 0), 1)
+
+        for glyph in particleSystem.keyGlyphs {
+            let progress = Float(glyph.ageMs / max(glyph.lifetimeMs, 1))
+            guard progress >= 0, progress < 1 else { continue }
+
+            let scaleCurve: Float
+            let baseAlpha: Float
+            let angle: Float
+
+            switch glyph.mode {
+            case .burst:
+                scaleCurve = BAEval.hermite(BAEffect.shards.sizeKeys, progress) * glyph.sizeMultiplier
+                baseAlpha = EffectColoring.shardAlpha(
+                    progress: progress,
+                    flicker: settings.typingFlickerEnabled,
+                    duration: settings.typingFlickerDuration,
+                    frequency: settings.typingFlickerFrequency
+                )
+                angle = glyph.rotation
+            case .single:
+                if progress < 0.18 {
+                    let u = progress / 0.18
+                    scaleCurve = 0.65 + (1.12 - 0.65) * (1 - (1 - u) * (1 - u))
+                } else if progress < 0.38 {
+                    let u = (progress - 0.18) / 0.20
+                    scaleCurve = 1.12 + (1.0 - 1.12) * u
+                } else if progress < 0.65 {
+                    scaleCurve = 1.0
+                } else {
+                    let u = (progress - 0.65) / 0.35
+                    scaleCurve = 1.0 + (0.88 - 1.0) * u
+                }
+                let envelope: Float
+                if progress < 0.08 {
+                    envelope = progress / 0.08
+                } else if progress < 0.58 {
+                    envelope = 1.0
+                } else {
+                    let u = (progress - 0.58) / 0.42
+                    envelope = pow(max(1 - u, 0), 1.5)
+                }
+                if settings.typingFlickerEnabled {
+                    let sparkle = EffectColoring.shardAlpha(
+                        progress: progress,
+                        flicker: true,
+                        duration: settings.typingFlickerDuration,
+                        frequency: settings.typingFlickerFrequency
+                    )
+                    baseAlpha = envelope * sparkle
+                } else {
+                    baseAlpha = envelope
+                }
+                angle = glyph.rotation * (1 - progress * 0.5)
+            }
+
+            let alpha = baseAlpha * opacity
+            guard scaleCurve > 0.01, alpha > 0.01 else { continue }
+
+            guard let cached = glyphCache.glyph(
+                for: glyph.text,
+                fontName: settings.typingFontName,
+                style: style,
+                fontSize: settings.typingFontSize,
+                backingScale: backingScale
+            ) else {
+                continue
+            }
+            textures[glyph.text] = cached.texture
+
+            let original = BAEval.color(BAEffect.shards.colorKeys, progress)
+            let baseColor: SIMD3<Float>
+            if colorCache.typingIsSampled {
+                baseColor = glyph.tint ?? original
+            } else {
+                baseColor = Renderer.cachedPartColor(
+                    mode: colorCache.typingMode,
+                    start: colorCache.typingStart,
+                    end: colorCache.typingEnd,
+                    original: original,
+                    t: progress
+                )
+            }
+            let linearColor = Renderer.linearEnergy(applyGlobalColorOffset(baseColor), intensity: 1.0)
+            let drawSize = cached.sizePt * scaleCurve * scale
+            if batches[glyph.text] == nil {
+                batches[glyph.text] = []
+            }
+            appendTexturedRect(
+                center: glyph.currentPosition,
+                size: drawSize,
+                angle: angle,
+                color: linearColor,
+                particleAlpha: alpha,
+                to: &batches[glyph.text]!
+            )
+        }
+    }
+
+    private func appendTexturedRect(
+        center: SIMD2<Float>,
+        size: SIMD2<Float>,
+        angle: Float,
+        color: SIMD3<Float>,
+        particleAlpha: Float,
+        to vertices: inout [TexturedVertex]
+    ) {
+        let halfW = size.x * 0.5
+        let halfH = size.y * 0.5
+        let c = cos(angle)
+        let s = sin(angle)
+        // Row 0 of the Quartz grayscale glyph mask is the top of the upright
+        // character, so top vertices (+halfH) map to v = 0 and bottom (-halfH) to v = 1.
+        let p0 = center + SIMD2(-halfW * c + halfH * s, -halfW * s - halfH * c)
+        let p1 = center + SIMD2(halfW * c + halfH * s, halfW * s - halfH * c)
+        let p2 = center + SIMD2(halfW * c - halfH * s, halfW * s + halfH * c)
+        let p3 = center + SIMD2(-halfW * c - halfH * s, -halfW * s + halfH * c)
+
+        let v0 = TexturedVertex(position: p0, uv: SIMD2(0, 1), color: color, particleAlpha: particleAlpha)
+        let v1 = TexturedVertex(position: p1, uv: SIMD2(1, 1), color: color, particleAlpha: particleAlpha)
+        let v2 = TexturedVertex(position: p2, uv: SIMD2(1, 0), color: color, particleAlpha: particleAlpha)
+        let v3 = TexturedVertex(position: p3, uv: SIMD2(0, 0), color: color, particleAlpha: particleAlpha)
+
+        vertices.append(v0)
+        vertices.append(v1)
+        vertices.append(v2)
+        vertices.append(v0)
+        vertices.append(v2)
+        vertices.append(v3)
+    }
+
     private func appendRingGeometry(
         center: SIMD2<Float>,
         radius: Float,
@@ -1827,6 +2073,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // scale = 1.0pt makes effects change physical size proportionally with
         // the user's logical display resolution (e.g. 3840x2160 vs 1920x1080 HiDPI).
         scale = BAEffect.logicalPointScale
+        backingScale = max(view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0, 1.0)
         particleSystem.setViewportHeight(bounds.height)
 
         guard bounds.width > 0, bounds.height > 0 else { return }

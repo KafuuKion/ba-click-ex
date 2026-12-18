@@ -16,12 +16,45 @@ struct ClickBurst {
     var diskRotation: Float
     var rings: [RingParticle]
     var button: ClickButton = .left
+    var showDisk: Bool = true
+    var showRings: Bool = true
+    var isTyping: Bool = false
     /// Picked at spawn when disk color mode is random. nil uses original keyframes.
     var diskTint: SIMD3<Float>? = nil
     /// Picked independently of `diskTint` when ring color mode is random.
     var ringTint: SIMD3<Float>? = nil
     /// Picked at spawn when glow color mode is sampled. Used for the HDR click halo.
     var glowTint: SIMD3<Float>? = nil
+}
+
+struct KeyGlyphParticle {
+    var text: String
+    var mode: TypingPopMode = .burst
+    var position: SIMD2<Float>
+    var velocity: SIMD2<Float> = .zero
+    var startPosition: SIMD2<Float>
+    var offsetVector: SIMD2<Float>
+    var ageMs: Double
+    var lifetimeMs: Double
+    var sizeMultiplier: Float = 1.0
+    var rotation: Float
+    var tint: SIMD3<Float>?
+
+    var currentPosition: SIMD2<Float> {
+        switch mode {
+        case .burst:
+            return position
+        case .single:
+            let t = min(max(Float(ageMs / max(lifetimeMs, 1)), 0), 1)
+            let ease = 1 - (1 - t) * (1 - t)
+            return startPosition + offsetVector * ease
+        }
+    }
+}
+
+struct PendingKeyEffect {
+    var position: SIMD2<Float>
+    var text: String
 }
 
 struct ShardParticle {
@@ -59,9 +92,11 @@ final class ParticleSystem {
     var bursts: [ClickBurst] = []
     var shards: [ShardParticle] = []
     var trail: [TrailPoint] = []
+    var keyGlyphs: [KeyGlyphParticle] = []
 
     private(set) var pendingClicks: [SIMD2<Float>] = []
     private var pendingClickButtons: [ClickButton] = []
+    private(set) var pendingKeys: [PendingKeyEffect] = []
     private var scale: Float = 1
     var ringScale: Float = 1
     var shardScale: Float = 1
@@ -105,6 +140,30 @@ final class ParticleSystem {
     var holdParticlesRate: Float = FXSettings.defaultHoldParticlesRate
     var rightClickColor: ClickButtonColorConfig = FXSettings.defaultRightClickColor
     var middleClickColor: ClickButtonColorConfig = FXSettings.defaultMiddleClickColor
+    var typingPopMode: String = FXSettings.defaultTypingPopMode
+    var typingParticlesEnabled: Bool = FXSettings.defaultTypingParticlesEnabled
+    var typingDiskEnabled: Bool = FXSettings.defaultTypingDiskEnabled
+    var typingRingEnabled: Bool = FXSettings.defaultTypingRingEnabled
+    var typingBurstCount: Int = FXSettings.defaultTypingBurstCount
+    var typingSpreadScale: Float = FXSettings.defaultTypingSpreadScale
+    var typingLifetimeMs: Double = Double(FXSettings.defaultTypingLifetimeMs)
+    var typingPopDistance: Float = FXSettings.defaultTypingPopDistance
+    var typingColorMode: String = FXSettings.defaultTypingColorMode
+    var typingPalette: [WeightedColor] = FXSettings.defaultTypingPalette
+    var typingHueSaturation: Float = EffectColoring.defaultHueSaturation
+    var typingHueValue: Float = EffectColoring.defaultHueValue
+    var typingDiskScale: Float = FXSettings.defaultDiskScale
+    var typingDiskLifetimeMs: Double = Double(FXSettings.defaultDiskLifetimeMs)
+    var typingDiskColorMode: String = FXSettings.defaultDiskColorMode
+    var typingDiskPalette: [WeightedColor] = FXSettings.defaultDiskPalette
+    var typingDiskHueSaturation: Float = EffectColoring.defaultHueSaturation
+    var typingDiskHueValue: Float = EffectColoring.defaultHueValue
+    var typingRingScale: Float = FXSettings.defaultRingScale
+    var typingRingLifetimeMs: Double = Double(FXSettings.defaultRingLifetimeMs)
+    var typingRingColorMode: String = FXSettings.defaultRingColorMode
+    var typingRingPalette: [WeightedColor] = FXSettings.defaultRingPalette
+    var typingRingHueSaturation: Float = EffectColoring.defaultHueSaturation
+    var typingRingHueValue: Float = EffectColoring.defaultHueValue
     private var lastTime: Double = 0
     private var lastTrailPoint: SIMD2<Float> = .zero
     private var lastPointerPosition: SIMD2<Float>?
@@ -117,6 +176,7 @@ final class ParticleSystem {
     private var holdSpawnAccumulator: Double = 0
 
     static let baseHoldSpawnsPerSecond: Double = 12.0
+    static let maxKeyGlyphCount = BAEffect.shards.maxCount
 
     func setViewportHeight(_ height: CGFloat) {
         // Window bounds on macOS are already in logical points (scaled by Display
@@ -128,6 +188,11 @@ final class ParticleSystem {
     func addClick(at position: SIMD2<Float>, button: ClickButton = .left) {
         pendingClicks.append(position)
         pendingClickButtons.append(button)
+    }
+
+    func addKeystroke(at position: SIMD2<Float>, text: String) {
+        guard !text.isEmpty else { return }
+        pendingKeys.append(PendingKeyEffect(position: position, text: text))
     }
 
     /// Draw size for a shard/triangle. `triangleScale` is the global size
@@ -336,6 +401,11 @@ final class ParticleSystem {
         pendingClicks.removeAll()
         pendingClickButtons.removeAll()
 
+        for key in pendingKeys {
+            spawnKeystroke(at: key.position, text: key.text)
+        }
+        pendingKeys.removeAll()
+
         let deltaMs = (now - lastTime) * 1000
         if deltaMs > 0 {
             // Clamp the step so a big frame gap (runloop hiccup, Space
@@ -344,23 +414,30 @@ final class ParticleSystem {
             let step = min(deltaMs, 33.0)
             updateBursts(deltaMs: step)
             updateShards(deltaMs: step)
+            updateKeyGlyphs(deltaMs: step)
         }
 
-        bursts.removeAll { $0.ageMs >= max(diskLifetimeMs, ringLifetimeMs) }
+        bursts.removeAll { burst in
+            let maxLife = burst.isTyping
+                ? max(burst.showDisk ? typingDiskLifetimeMs : 0, burst.showRings ? typingRingLifetimeMs : 0)
+                : max(diskLifetimeMs, ringLifetimeMs)
+            return burst.ageMs >= maxLife
+        }
         shards.removeAll { $0.ageMs >= $0.lifetimeMs }
         trail.removeAll { now - $0.time >= BAEffect.trail.lifetimeSec }
+        keyGlyphs.removeAll { $0.ageMs >= $0.lifetimeMs }
 
         lastTime = now
     }
 
     func hasActiveParticles() -> Bool {
-        !bursts.isEmpty || !shards.isEmpty || !trail.isEmpty || !pendingClicks.isEmpty
+        !bursts.isEmpty || !shards.isEmpty || !trail.isEmpty || !pendingClicks.isEmpty || !keyGlyphs.isEmpty || !pendingKeys.isEmpty
     }
 
     /// True when at least one drawable primitive will be emitted (a 1-point
     /// trail ribbon emits 0 vertices and must not force blank Metal presents).
     func hasVisibleContent() -> Bool {
-        !bursts.isEmpty || !shards.isEmpty || !pendingClicks.isEmpty || trail.count >= 2
+        !bursts.isEmpty || !shards.isEmpty || !pendingClicks.isEmpty || !keyGlyphs.isEmpty || !pendingKeys.isEmpty || trail.count >= 2
     }
 
     /// Immediately drop every particle/trail/queued click (used when the
@@ -369,8 +446,10 @@ final class ParticleSystem {
         bursts.removeAll()
         shards.removeAll()
         trail.removeAll()
+        keyGlyphs.removeAll()
         pendingClicks.removeAll()
         pendingClickButtons.removeAll()
+        pendingKeys.removeAll()
         glowTint = nil
         lastTrailPoint = .zero
         lastPointerPosition = nil
@@ -421,19 +500,59 @@ final class ParticleSystem {
         }
     }
 
-    private func spawnClick(at position: SIMD2<Float>, button: ClickButton = .left) {
+    private func makeClickRings(ringScaleOverride: Float? = nil) -> [RingParticle] {
+        let activeRingScale = ringScaleOverride ?? ringScale
         var rings: [RingParticle] = []
+        rings.reserveCapacity(BAEffect.rings.count)
         for _ in 0..<BAEffect.rings.count {
             let angularBlend = Float.random(in: 0...1)
             rings.append(
                 RingParticle(
-                    radius: Float.random(in: BAEffect.rings.radiusMin...BAEffect.rings.radiusMax) * ringScale * scale,
+                    radius: Float.random(in: BAEffect.rings.radiusMin...BAEffect.rings.radiusMax) * activeRingScale * scale,
                     rotation: Float.random(in: 0..<(2 * .pi)),
                     angularBlend: angularBlend,
                     angularVelocity: ringAngularVelocity(angularBlend: angularBlend, progress: 0)
                 )
             )
         }
+        return rings
+    }
+
+    private func spawnBurstShards(at position: SIMD2<Float>, count: Int, button: ClickButton) {
+        let speedRange = BAEffect.shards.clickSpeedMin...BAEffect.shards.clickSpeedMax
+        let sizeRange = BAEffect.shards.sizeMin...BAEffect.shards.sizeMax
+        let lifetimeRange = clickShardLifetimeRange()
+        let spread = max(clickShardSpreadScale, 0)
+        let referenceLifetimeSec = Float(FXSettings.defaultClickShardLifetimeMs / 1000)
+
+        for _ in 0..<count {
+            guard shards.count < BAEffect.shards.maxCount else { break }
+            let angle = Float.random(in: 0..<(2 * .pi))
+            let dir = SIMD2<Float>(cos(angle), sin(angle))
+            let baseSpeed = Float.random(in: speedRange) * scale * shardScale
+            let lifetimeMs = Double(Float.random(in: lifetimeRange))
+            let lifetimeSec = max(Float(lifetimeMs / 1000), 0.001)
+            let radius = BAEffect.shards.clickRadius * scale * shardScale
+            let travelDistance = baseSpeed * referenceLifetimeSec * spread
+            let velocity = dir * (travelDistance / lifetimeSec)
+            shards.append(
+                ShardParticle(
+                    position: position + dir * radius,
+                    velocity: velocity,
+                    ageMs: 0,
+                    lifetimeMs: lifetimeMs,
+                    size: Float.random(in: sizeRange) * scale * shardScale,
+                    textureFrame: Int.random(in: 0...1),
+                    themeId: ThemeSampler.pickId(assets: themeAssets, roll: themePickRoll()),
+                    tint: nextShardTint(for: button),
+                    button: button
+                )
+            )
+        }
+    }
+
+    private func spawnClick(at position: SIMD2<Float>, button: ClickButton = .left) {
+        let rings = makeClickRings()
 
         let clickGlowTint: SIMD3<Float>?
         let diskTint: SIMD3<Float>?
@@ -520,40 +639,136 @@ final class ParticleSystem {
                 diskRotation: Float.random(in: 0..<(2 * .pi)),
                 rings: rings,
                 button: button,
+                showDisk: true,
+                showRings: true,
                 diskTint: diskTint,
                 ringTint: ringTint,
                 glowTint: clickGlowTint
             )
         )
 
-        let speedRange = BAEffect.shards.clickSpeedMin...BAEffect.shards.clickSpeedMax
-        let sizeRange = BAEffect.shards.sizeMin...BAEffect.shards.sizeMax
-        let lifetimeRange = clickShardLifetimeRange()
-        let spread = max(clickShardSpreadScale, 0)
-        let referenceLifetimeSec = Float(FXSettings.defaultClickShardLifetimeMs / 1000)
+        spawnBurstShards(at: position, count: BAEffect.shards.clickCount, button: button)
+    }
 
-        for _ in 0..<BAEffect.shards.clickCount {
-            let angle = Float.random(in: 0..<(2 * .pi))
-            let dir = SIMD2<Float>(cos(angle), sin(angle))
-            let baseSpeed = Float.random(in: speedRange) * scale * shardScale
-            let lifetimeMs = Double(Float.random(in: lifetimeRange))
-            let lifetimeSec = max(Float(lifetimeMs / 1000), 0.001)
-            let radius = BAEffect.shards.clickRadius * scale * shardScale
-            let travelDistance = baseSpeed * referenceLifetimeSec * spread
-            let velocity = dir * (travelDistance / lifetimeSec)
-            shards.append(
-                ShardParticle(
-                    position: position + dir * radius,
-                    velocity: velocity,
+    private func spawnKeystroke(at position: SIMD2<Float>, text: String) {
+        let mode = TypingPopMode(rawValue: typingPopMode) ?? .burst
+        switch mode {
+        case .burst:
+            let count = min(max(typingBurstCount, FXSettings.typingBurstCountMin), FXSettings.typingBurstCountMax)
+            let speedRange = BAEffect.shards.clickSpeedMin...BAEffect.shards.clickSpeedMax
+            let lifetimeRange = Self.lifetimeRange(aroundMs: typingLifetimeMs)
+            let spread = max(typingSpreadScale, 0)
+            let referenceLifetimeSec = Float(FXSettings.defaultClickShardLifetimeMs / 1000)
+            let sizeMultiplierRange: ClosedRange<Float> = (2.0 / 3.0)...(4.0 / 3.0)
+
+            for _ in 0..<count {
+                if keyGlyphs.count >= Self.maxKeyGlyphCount {
+                    keyGlyphs.removeFirst()
+                }
+                let angle = Float.random(in: 0..<(2 * .pi))
+                let dir = SIMD2<Float>(cos(angle), sin(angle))
+                let baseSpeed = Float.random(in: speedRange) * scale * shardScale
+                let lifetimeMs = Double(Float.random(in: lifetimeRange))
+                let lifetimeSec = max(Float(lifetimeMs / 1000), 0.001)
+                let spawnPos = position + dir * (BAEffect.shards.clickRadius * scale * shardScale)
+                let travelDistance = baseSpeed * referenceLifetimeSec * spread
+                let velocity = dir * (travelDistance / lifetimeSec)
+                let tint = EffectColoring.pickedTint(
+                    mode: typingColorMode,
+                    palette: typingPalette,
+                    roll: colorRoll(),
+                    saturation: typingHueSaturation,
+                    value: typingHueValue
+                )
+                keyGlyphs.append(
+                    KeyGlyphParticle(
+                        text: text,
+                        mode: .burst,
+                        position: spawnPos,
+                        velocity: velocity,
+                        startPosition: spawnPos,
+                        offsetVector: .zero,
+                        ageMs: 0,
+                        lifetimeMs: lifetimeMs,
+                        sizeMultiplier: Float.random(in: sizeMultiplierRange),
+                        rotation: Float.random(in: -0.22...0.22),
+                        tint: tint
+                    )
+                )
+            }
+
+        case .single:
+            if keyGlyphs.count >= Self.maxKeyGlyphCount {
+                keyGlyphs.removeFirst(keyGlyphs.count - Self.maxKeyGlyphCount + 1)
+            }
+            let distance = max(typingPopDistance, 0) * scale
+            let horizontalJitter = Float.random(in: -0.28...0.28) * distance
+            let tint = EffectColoring.pickedTint(
+                mode: typingColorMode,
+                palette: typingPalette,
+                roll: colorRoll(),
+                saturation: typingHueSaturation,
+                value: typingHueValue
+            )
+            keyGlyphs.append(
+                KeyGlyphParticle(
+                    text: text,
+                    mode: .single,
+                    position: position,
+                    velocity: .zero,
+                    startPosition: position,
+                    offsetVector: SIMD2(horizontalJitter, distance),
                     ageMs: 0,
-                    lifetimeMs: lifetimeMs,
-                    size: Float.random(in: sizeRange) * scale * shardScale,
-                    textureFrame: Int.random(in: 0...1),
-                    themeId: ThemeSampler.pickId(assets: themeAssets, roll: themePickRoll()),
-                    tint: nextShardTint(for: button),
-                    button: button
+                    lifetimeMs: max(typingLifetimeMs, 50),
+                    sizeMultiplier: 1.0,
+                    rotation: Float.random(in: -0.14...0.14),
+                    tint: tint
                 )
             )
+        }
+
+        if typingDiskEnabled || typingRingEnabled {
+            let rings = typingRingEnabled ? makeClickRings(ringScaleOverride: typingRingScale) : []
+            let clickGlowTint = EffectColoring.pickedTint(
+                mode: glowColorMode,
+                palette: glowPalette,
+                roll: colorRoll(),
+                saturation: glowHueSaturation,
+                value: glowHueValue
+            )
+            let diskTint = typingDiskEnabled ? EffectColoring.pickedTint(
+                mode: typingDiskColorMode,
+                palette: typingDiskPalette,
+                roll: colorRoll(),
+                saturation: typingDiskHueSaturation,
+                value: typingDiskHueValue
+            ) : nil
+            let ringTint = typingRingEnabled ? EffectColoring.pickedTint(
+                mode: typingRingColorMode,
+                palette: typingRingPalette,
+                roll: colorRoll(),
+                saturation: typingRingHueSaturation,
+                value: typingRingHueValue
+            ) : nil
+            bursts.append(
+                ClickBurst(
+                    position: position,
+                    ageMs: 0,
+                    diskRotation: Float.random(in: 0..<(2 * .pi)),
+                    rings: rings,
+                    button: .left,
+                    showDisk: typingDiskEnabled,
+                    showRings: typingRingEnabled,
+                    isTyping: true,
+                    diskTint: diskTint,
+                    ringTint: ringTint,
+                    glowTint: clickGlowTint
+                )
+            )
+        }
+
+        if typingParticlesEnabled {
+            spawnBurstShards(at: position, count: BAEffect.shards.clickCount, button: .left)
         }
     }
 
@@ -602,10 +817,14 @@ final class ParticleSystem {
 
     /// Original click shards last 600...700 ms. Keep an 8% spread around the
     /// user duration so they do not all vanish on the same frame.
-    private func clickShardLifetimeRange() -> ClosedRange<Float> {
-        let center = Float(clickShardLifetimeMs)
+    private static func lifetimeRange(aroundMs centerMs: Double) -> ClosedRange<Float> {
+        let center = Float(max(centerMs, 1))
         let spread = max(center * 0.077, 8)
         return (center - spread)...(center + spread)
+    }
+
+    private func clickShardLifetimeRange() -> ClosedRange<Float> {
+        Self.lifetimeRange(aroundMs: clickShardLifetimeMs)
     }
 
     private func nextShardTint(for button: ClickButton = .left) -> SIMD3<Float>? {
@@ -693,6 +912,16 @@ final class ParticleSystem {
         for index in shards.indices {
             shards[index].ageMs += deltaMs
             shards[index].position += shards[index].velocity * seconds
+        }
+    }
+
+    private func updateKeyGlyphs(deltaMs: Double) {
+        let seconds = Float(deltaMs / 1000)
+        for index in keyGlyphs.indices {
+            keyGlyphs[index].ageMs += deltaMs
+            if keyGlyphs[index].mode == .burst {
+                keyGlyphs[index].position += keyGlyphs[index].velocity * seconds
+            }
         }
     }
 }
