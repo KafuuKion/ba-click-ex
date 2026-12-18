@@ -6,6 +6,18 @@ All notable changes to **BA Click EX** — the native macOS (Swift + Metal) vers
 
 ## [Unreleased]
 
+## [3.0.2] - 2026-12-18
+
+### Changed / 打字自适应统一缩放
+- **「随光标大小自适应缩放」覆盖全部打字特效**：开启后，不仅按检测到的光标高度自适应缩放弹出字符字号（以及散射范围 / 单字符上浮距离），同时按同一自适应倍率同步缩放**打字圆盘**、**打字弧光**与**打字粒子**，且不影响鼠标点击特效。
+
+## [3.0.1] - 2026-12-18
+
+### Fixed / 修复
+- **修复 Codex 等应用在 BA Click EX 之后启动时打字光标固定在输入框左下角的问题**：
+  - `CaretLocator.activateAccessibilityIfNeeded` 新增可测试的 `AXActivationCache`，开启 `AXEnhancedUserInterface` 后立即通过属性回读校验是否真正生效，不再把冷启动尚未就绪时的无效调用永久缓存；并在未生效时按 `0.5s` 冷却自动重试、在切窗或每 `3s` 自动复检，同时保留 `AXManualAccessibility`（Electron）以 `.success` 返回码为准、带冷却重试的激活逻辑。
+  - 为 `markerStepCaret` 增加 `isMarkerWithinEditable` 与 `isCaretRect(_:withinEditableFrame:)` 约束，防止 `AXBoundsForTextMarkerRange` 尚未就绪或遇到空段落时前后跨 marker 步进越出当前输入框落到下方工具栏控件上。
+
 ## [3.0.0] - 2026-12-18
 
 ### Changed / 全面更名与标识迁移

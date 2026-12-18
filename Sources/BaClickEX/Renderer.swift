@@ -1104,7 +1104,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let alpha = BAEval.number(BAEffect.disk.alphaKeys, progress)
             guard alpha > 0.01 else { continue }
 
-            let diskScale = burst.isTyping ? settings.typingDiskScale : settings.diskScale
+            let diskScale = (burst.isTyping ? settings.typingDiskScale : settings.diskScale) * burst.diskScaleMultiplier
             let diskOpacity = min(
                 max((burst.isTyping ? settings.typingDiskOpacity : settings.clickDiskOpacity) * burst.diskOpacityMultiplier, 0),
                 1

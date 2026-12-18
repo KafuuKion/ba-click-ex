@@ -27,6 +27,20 @@ enum FastTypingBackoff {
         max(0, 1 - min(max(maxDrop, 0), 1) * min(max(pressure, 0), 1))
     }
 
+    static func resolvedTypingAdaptiveScale(
+        autoEnabled: Bool,
+        autoScale: Float,
+        caretHeight: Float
+    ) -> Float {
+        guard autoEnabled, caretHeight.isFinite, caretHeight > 1 else {
+            return 1.0
+        }
+        let minScale = FXSettings.typingAutoFontSizeMin / FXSettings.defaultTypingFontSize
+        let maxScale = FXSettings.typingAutoFontSizeMax / FXSettings.defaultTypingFontSize
+        let raw = (caretHeight / FXSettings.typingAutoFontReferenceCaretHeight) * autoScale
+        return min(max(raw, minScale), maxScale)
+    }
+
     static func resolvedTypingFontSize(
         autoEnabled: Bool,
         manualSize: Float,
@@ -36,11 +50,9 @@ enum FastTypingBackoff {
         guard autoEnabled, caretHeight.isFinite, caretHeight > 1 else {
             return min(max(manualSize, FXSettings.typingFontSizeMin), FXSettings.typingFontSizeMax)
         }
-        let raw = FXSettings.defaultTypingFontSize
-            * (caretHeight / FXSettings.typingAutoFontReferenceCaretHeight)
-            * autoScale
-        let clamped = min(max(raw, FXSettings.typingAutoFontSizeMin), FXSettings.typingAutoFontSizeMax)
-        return (clamped * 2).rounded() * 0.5
+        let raw = resolvedTypingAdaptiveScale(autoEnabled: true, autoScale: autoScale, caretHeight: caretHeight)
+            * FXSettings.defaultTypingFontSize
+        return (raw * 2).rounded() * 0.5
     }
 }
 
@@ -59,6 +71,7 @@ struct ClickBurst {
     var showDisk: Bool = true
     var showRings: Bool = true
     var isTyping: Bool = false
+    var diskScaleMultiplier: Float = 1.0
     var diskOpacityMultiplier: Float = 1.0
     var ringOpacityMultiplier: Float = 1.0
     /// Picked at spawn when disk color mode is random. nil uses original keyframes.
@@ -504,15 +517,17 @@ final class ParticleSystem {
 
     private func burstKinematics(
         spread: Float,
-        aroundLifetimeMs centerMs: Float
+        aroundLifetimeMs centerMs: Float,
+        spatialScale: Float = 1.0
     ) -> (offset: SIMD2<Float>, velocity: SIMD2<Float>, lifetimeMs: Double) {
         let angle = Float.random(in: 0..<(2 * .pi))
         let dir = SIMD2<Float>(cos(angle), sin(angle))
         let baseSpeed = Float.random(in: BAEffect.shards.clickSpeedMin...BAEffect.shards.clickSpeedMax) * settings.shardScale
         let lifetimeMs = Double(Float.random(in: Self.lifetimeRange(aroundMs: Double(centerMs))))
         let lifetimeSec = max(Float(lifetimeMs / 1000), 0.001)
-        let offset = dir * (BAEffect.shards.clickRadius * settings.shardScale)
-        let travelDistance = baseSpeed * (FXSettings.defaultClickShardLifetimeMs / 1000) * max(spread, 0)
+        let scale = max(spatialScale, 0)
+        let offset = dir * (BAEffect.shards.clickRadius * settings.shardScale * scale)
+        let travelDistance = baseSpeed * (FXSettings.defaultClickShardLifetimeMs / 1000) * max(spread, 0) * scale
         return (offset, dir * (travelDistance / lifetimeSec), lifetimeMs)
     }
 
@@ -520,20 +535,26 @@ final class ParticleSystem {
         at position: SIMD2<Float>,
         count: Int,
         button: ClickButton,
-        opacityMultiplier: Float = 1.0
+        opacityMultiplier: Float = 1.0,
+        sizeScale: Float = 1.0
     ) {
         guard count > 0 else { return }
+        let scale = max(sizeScale, 0)
         let sizeRange = BAEffect.shards.sizeMin...BAEffect.shards.sizeMax
         for _ in 0..<count {
             guard shards.count < BAEffect.shards.maxCount else { break }
-            let k = burstKinematics(spread: settings.clickShardSpreadScale, aroundLifetimeMs: settings.clickShardLifetimeMs)
+            let k = burstKinematics(
+                spread: settings.clickShardSpreadScale,
+                aroundLifetimeMs: settings.clickShardLifetimeMs,
+                spatialScale: scale
+            )
             shards.append(
                 ShardParticle(
                     position: position + k.offset,
                     velocity: k.velocity,
                     ageMs: 0,
                     lifetimeMs: k.lifetimeMs,
-                    size: Float.random(in: sizeRange) * settings.shardScale,
+                    size: Float.random(in: sizeRange) * settings.shardScale * scale,
                     opacityMultiplier: opacityMultiplier,
                     textureFrame: Int.random(in: 0...1),
                     themeId: ThemeSampler.pickId(assets: settings.themeAssets, roll: themePickRoll()),
@@ -626,6 +647,11 @@ final class ParticleSystem {
         let pressure = settings.typingFastBackoffEnabled
             ? FastTypingBackoff.pressure(keysPerSecond: Double(recentKeystrokeTimes.count), threshold: settings.typingFastBackoffSpeed)
             : 0
+        let adaptiveScale = FastTypingBackoff.resolvedTypingAdaptiveScale(
+            autoEnabled: settings.typingAutoFontSizeEnabled,
+            autoScale: settings.typingAutoFontSizeScale,
+            caretHeight: caretHeight
+        )
         let resolvedFontSize: Float? = settings.typingAutoFontSizeEnabled
             ? FastTypingBackoff.resolvedTypingFontSize(
                 autoEnabled: true,
@@ -662,7 +688,11 @@ final class ParticleSystem {
                 if keyGlyphs.count >= Self.maxKeyGlyphCount {
                     keyGlyphs.removeFirst()
                 }
-                let k = burstKinematics(spread: settings.typingSpreadScale, aroundLifetimeMs: settings.typingLifetimeMs)
+                let k = burstKinematics(
+                    spread: settings.typingSpreadScale,
+                    aroundLifetimeMs: settings.typingLifetimeMs,
+                    spatialScale: adaptiveScale
+                )
                 let spawnPos = position + k.offset
                 keyGlyphs.append(
                     KeyGlyphParticle(
@@ -687,7 +717,7 @@ final class ParticleSystem {
             if keyGlyphs.count >= Self.maxKeyGlyphCount {
                 keyGlyphs.removeFirst(keyGlyphs.count - Self.maxKeyGlyphCount + 1)
             }
-            let distance = max(settings.typingPopDistance, 0)
+            let distance = max(settings.typingPopDistance, 0) * adaptiveScale
             let horizontalJitter = Float.random(in: -0.28...0.28) * distance
             keyGlyphs.append(
                 KeyGlyphParticle(
@@ -709,7 +739,7 @@ final class ParticleSystem {
         }
 
         if settings.typingDiskEnabled || settings.typingRingEnabled {
-            let rings = settings.typingRingEnabled ? makeClickRings(ringScaleOverride: settings.typingRingScale) : []
+            let rings = settings.typingRingEnabled ? makeClickRings(ringScaleOverride: settings.typingRingScale * adaptiveScale) : []
             let clickGlowTint = EffectColoring.pickedTint(
                 mode: settings.glowColorMode,
                 palette: settings.glowPalette,
@@ -741,6 +771,7 @@ final class ParticleSystem {
                     showDisk: settings.typingDiskEnabled,
                     showRings: settings.typingRingEnabled,
                     isTyping: true,
+                    diskScaleMultiplier: adaptiveScale,
                     diskOpacityMultiplier: diskOpacityMul,
                     ringOpacityMultiplier: ringOpacityMul,
                     diskTint: diskTint,
@@ -761,7 +792,8 @@ final class ParticleSystem {
                 at: position,
                 count: particleCount,
                 button: .left,
-                opacityMultiplier: particleOpacityMul
+                opacityMultiplier: particleOpacityMul,
+                sizeScale: adaptiveScale
             )
         }
     }

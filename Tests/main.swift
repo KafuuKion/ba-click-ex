@@ -491,10 +491,11 @@ func testVersionCompare() {
 }
 
 func testAppInfoVersion() {
-    expect(AppInfo.fallbackVersion == "3.0.0", "fallbackVersion is the current fork release")
-    expect(UpdateManager.normalizeVersion(AppInfo.fallbackVersion) == [3, 0, 0], "fallbackVersion is three-part")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "2.5.0") == 1, "3.0.0 is after 2.5.0")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "1.0.0") == 1, "3.0.0 is after upstream 1.0.0")
+    expect(AppInfo.fallbackVersion == "3.0.2", "fallbackVersion is the current fork release")
+    expect(UpdateManager.normalizeVersion(AppInfo.fallbackVersion) == [3, 0, 2], "fallbackVersion is three-part")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "3.0.1") == 1, "3.0.2 is after 3.0.1")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "2.5.0") == 1, "3.0.2 is after 2.5.0")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "1.0.0") == 1, "3.0.2 is after upstream 1.0.0")
     expect(AppInfo.repoURL.absoluteString.contains("KafuuKion/ba-click-ex"), "repo URL is this fork")
     expect(AppInfo.releasesURL.absoluteString.contains("KafuuKion/ba-click-ex"), "releases URL is this fork")
     expect(AppInfo.latestReleaseAPI.absoluteString.contains("KafuuKion/ba-click-ex"), "latest-release API is this fork")
@@ -2634,6 +2635,98 @@ func testCaretLocatorValidation() {
         "single-line block outside elementAXFrame rejected"
     )
 
+    // AXActivationCache: verify cold-start retry, periodic re-verify, and manual activation caching
+    var axCache = CaretLocator.AXActivationCache()
+    expect(
+        axCache.shouldCheckEnhanced(pid: 100, forceVerify: false, now: 1.0),
+        "fresh PID checks AXEnhancedUserInterface"
+    )
+    axCache.recordEnhancedResult(pid: 100, enabled: false, now: 1.0)
+    expect(
+        !axCache.enhancedConfirmedPIDs.contains(100),
+        "failed enhanced readback does not confirm PID"
+    )
+    expect(
+        !axCache.shouldCheckEnhanced(pid: 100, forceVerify: false, now: 1.2),
+        "failed enhanced activation respects retry cooldown"
+    )
+    expect(
+        axCache.shouldCheckEnhanced(pid: 100, forceVerify: true, now: 1.2),
+        "forceVerify bypasses retry cooldown on app activation"
+    )
+    expect(
+        axCache.shouldCheckEnhanced(pid: 100, forceVerify: false, now: 1.6),
+        "failed enhanced activation retries after cooldown"
+    )
+    axCache.recordEnhancedResult(pid: 100, enabled: true, now: 1.6)
+    expect(
+        axCache.enhancedConfirmedPIDs.contains(100),
+        "successful enhanced readback confirms PID"
+    )
+    expect(
+        !axCache.shouldCheckEnhanced(pid: 100, forceVerify: false, now: 2.0),
+        "confirmed PID skips enhanced re-check within verify interval"
+    )
+    expect(
+        axCache.shouldCheckEnhanced(pid: 100, forceVerify: true, now: 2.0),
+        "forceVerify re-checks confirmed PID on app activation"
+    )
+    expect(
+        axCache.shouldCheckEnhanced(pid: 100, forceVerify: false, now: 5.0),
+        "confirmed PID re-verifies after enhancedVerifyInterval"
+    )
+    axCache.recordEnhancedResult(pid: 100, enabled: false, now: 5.0)
+    expect(
+        !axCache.enhancedConfirmedPIDs.contains(100),
+        "confirmed PID drops confirmation if readback turns false"
+    )
+    expect(
+        axCache.clearEnhanced(pid: 100) && !axCache.clearEnhanced(pid: 100),
+        "clearEnhanced clears tracked state and returns presence"
+    )
+
+    expect(
+        axCache.shouldAttemptManual(pid: 200, forceVerify: false, now: 1.0),
+        "fresh PID attempts AXManualAccessibility"
+    )
+    axCache.recordManualResult(pid: 200, succeeded: false, now: 1.0)
+    expect(
+        !axCache.manualConfirmedPIDs.contains(200)
+            && !axCache.shouldAttemptManual(pid: 200, forceVerify: false, now: 1.2)
+            && axCache.shouldAttemptManual(pid: 200, forceVerify: false, now: 1.6),
+        "failed manual activation retries after cooldown without permanent caching"
+    )
+    axCache.recordManualResult(pid: 200, succeeded: true, now: 1.6)
+    expect(
+        axCache.manualConfirmedPIDs.contains(200)
+            && !axCache.shouldAttemptManual(pid: 200, forceVerify: true, now: 2.0),
+        "succeeded manual activation caches PID"
+    )
+
+    // CaretLocator.isCaretRect(_:withinEditableFrame:): keeps stepped markers inside Codex AXTextArea
+    let codexTextAreaFrame = CGRect(x: 506, y: 997, width: 713, height: 40)
+    expect(
+        CaretLocator.isCaretRect(CGRect(x: 580, y: 1008, width: 2, height: 18), withinEditableFrame: codexTextAreaFrame),
+        "caret rect inside Codex AXTextArea is accepted"
+    )
+    expect(
+        !CaretLocator.isCaretRect(CGRect(x: 502, y: 1045, width: 29, height: 28), withinEditableFrame: codexTextAreaFrame),
+        "sibling composer '+' button below AXTextArea is rejected"
+    )
+    expect(
+        !CaretLocator.isCaretRect(CGRect(x: 539, y: 1052, width: 79, height: 15), withinEditableFrame: codexTextAreaFrame),
+        "sibling composer toolbar label below AXTextArea is rejected"
+    )
+    expect(
+        !CaretLocator.isCaretRect(CGRect(x: 42, y: 221, width: 0, height: 0), withinEditableFrame: codexTextAreaFrame),
+        "window-origin zero rect outside AXTextArea is rejected"
+    )
+    expect(
+        CaretLocator.isCaretRect(CGRect(x: 580, y: 1008, width: 2, height: 18), withinEditableFrame: nil)
+            && CaretLocator.isCaretRect(CGRect(x: 580, y: 1008, width: 2, height: 18), withinEditableFrame: .zero),
+        "missing or zero editableFrame falls back gracefully"
+    )
+
     // Sidebar tabs sanity check
     expect(SettingsTab.allCases.count == 6, "Option A sidebar has 6 top-level categories")
     expect(
@@ -2937,6 +3030,20 @@ func testRingControlsCountJitterAutoFontAndBackoff() {
     expect(approx(autoLarge, 48.0), "2x caret height doubles adaptive font size")
     expect(approx(autoMissing, 18.0), "missing caret height falls back to manual size")
 
+    expect(approx(FastTypingBackoff.resolvedTypingAdaptiveScale(autoEnabled: false, autoScale: 1.5, caretHeight: 34), 1.0), "disabled adaptive scale returns 1.0")
+    expect(approx(FastTypingBackoff.resolvedTypingAdaptiveScale(autoEnabled: true, autoScale: 1.5, caretHeight: 0), 1.0), "missing caret height returns 1.0 adaptive scale")
+    expect(approx(FastTypingBackoff.resolvedTypingAdaptiveScale(autoEnabled: true, autoScale: 1.0, caretHeight: 17), 1.0), "17pt caret at 1.0 autoScale gives 1.0 adaptive scale")
+    expect(approx(FastTypingBackoff.resolvedTypingAdaptiveScale(autoEnabled: true, autoScale: 1.0, caretHeight: 34), 2.0), "34pt caret at 1.0 autoScale gives 2.0 adaptive scale")
+    expect(approx(FastTypingBackoff.resolvedTypingAdaptiveScale(autoEnabled: true, autoScale: 1.5, caretHeight: 17), 1.5), "17pt caret at 1.5 autoScale gives 1.5 adaptive scale")
+    expect(
+        approx(FastTypingBackoff.resolvedTypingAdaptiveScale(autoEnabled: true, autoScale: 0.3, caretHeight: 2), FXSettings.typingAutoFontSizeMin / FXSettings.defaultTypingFontSize),
+        "adaptive scale clamps to minimum ratio"
+    )
+    expect(
+        approx(FastTypingBackoff.resolvedTypingAdaptiveScale(autoEnabled: true, autoScale: 3.0, caretHeight: 200), FXSettings.typingAutoFontSizeMax / FXSettings.defaultTypingFontSize),
+        "adaptive scale clamps to maximum ratio"
+    )
+
     // ParticleSystem integration: click jitter, typing jitter + auto font size + backoff.
     let ps = ParticleSystem()
     ps.settings.clickParticleCount = 4
@@ -2978,6 +3085,77 @@ func testRingControlsCountJitterAutoFontAndBackoff() {
     expect(approx(ps.bursts.last?.ringOpacityMultiplier ?? -1, 0.8), "fast typing lowers typing ring opacity multiplier")
     let biasedGlyphsLastKey = ps.keyGlyphs.suffix(6).count
     expect(biasedGlyphsLastKey > 0, "key glyphs emitted under backoff")
+
+    // Unified adaptive scaling across typing disk, rings, particles, single pop distance, and mouse isolation.
+    let psAdapt = ParticleSystem()
+    psAdapt.settings.typingAutoFontSizeEnabled = true
+    psAdapt.settings.typingAutoFontSizeScale = 1.0
+    psAdapt.settings.typingDiskEnabled = true
+    psAdapt.settings.typingRingEnabled = true
+    psAdapt.settings.typingRingScale = 0.8
+    psAdapt.settings.typingParticlesEnabled = true
+    psAdapt.settings.typingParticleCount = 4
+    psAdapt.settings.typingPopMode = TypingPopMode.burst.rawValue
+    psAdapt.settings.typingBurstCount = 1
+
+    psAdapt.addKeystroke(at: SIMD2(200, 200), text: "A", caretHeight: 17, now: 20.0)
+    psAdapt.update(now: 20.0)
+    expect(approx(psAdapt.bursts.last?.diskScaleMultiplier ?? 0, 1.0), "17pt caret gives 1.0 typing diskScaleMultiplier")
+    let minRing1x = BAEffect.rings.radiusMin * psAdapt.settings.typingRingScale
+    let maxRing1x = BAEffect.rings.radiusMax * psAdapt.settings.typingRingScale
+    expect(
+        psAdapt.bursts.last?.rings.allSatisfy { $0.radius >= minRing1x - 0.01 && $0.radius <= maxRing1x + 0.01 } ?? false,
+        "17pt caret keeps typing rings at 1.0x range"
+    )
+    let minShard1x = BAEffect.shards.sizeMin * psAdapt.settings.shardScale
+    let maxShard1x = BAEffect.shards.sizeMax * psAdapt.settings.shardScale
+    expect(
+        psAdapt.shards.allSatisfy { $0.size >= minShard1x - 0.01 && $0.size <= maxShard1x + 0.01 },
+        "17pt caret keeps typing shards at 1.0x range"
+    )
+
+    psAdapt.clear()
+    psAdapt.addKeystroke(at: SIMD2(200, 200), text: "B", caretHeight: 34, now: 21.0)
+    psAdapt.update(now: 21.0)
+    expect(approx(psAdapt.bursts.last?.diskScaleMultiplier ?? 0, 2.0), "34pt caret doubles typing diskScaleMultiplier to 2.0")
+    expect(
+        psAdapt.bursts.last?.rings.allSatisfy { $0.radius >= minRing1x * 2 - 0.01 && $0.radius <= maxRing1x * 2 + 0.01 } ?? false,
+        "34pt caret doubles typing ring radii"
+    )
+    expect(
+        psAdapt.shards.allSatisfy { $0.size >= minShard1x * 2 - 0.01 && $0.size <= maxShard1x * 2 + 0.01 },
+        "34pt caret doubles typing particle sizes"
+    )
+
+    // Single pop mode doubles vertical pop distance at 2x caret height.
+    psAdapt.clear()
+    psAdapt.settings.typingPopMode = TypingPopMode.single.rawValue
+    psAdapt.settings.typingPopDistance = 40
+    psAdapt.addKeystroke(at: SIMD2(200, 200), text: "S", caretHeight: 17, now: 22.0)
+    psAdapt.update(now: 22.0)
+    let pop1x = psAdapt.keyGlyphs.last?.offsetVector.y ?? 0
+    psAdapt.addKeystroke(at: SIMD2(200, 200), text: "L", caretHeight: 34, now: 22.1)
+    psAdapt.update(now: 22.1)
+    let pop2x = psAdapt.keyGlyphs.last?.offsetVector.y ?? 0
+    expect(approx(pop1x, 40) && approx(pop2x, 80), "single mode pop distance doubles at 2x caret height")
+
+    // Mouse clicks stay completely unaffected by typing adaptive scale.
+    psAdapt.clear()
+    psAdapt.settings.ringScale = 0.8
+    psAdapt.settings.clickParticleCount = 4
+    psAdapt.addClick(at: SIMD2(300, 300))
+    psAdapt.update(now: 23.0)
+    let minClickRing = BAEffect.rings.radiusMin * psAdapt.settings.ringScale
+    let maxClickRing = BAEffect.rings.radiusMax * psAdapt.settings.ringScale
+    expect(approx(psAdapt.bursts.last?.diskScaleMultiplier ?? 0, 1.0), "mouse click keeps diskScaleMultiplier at 1.0")
+    expect(
+        psAdapt.bursts.last?.rings.allSatisfy { $0.radius >= minClickRing - 0.01 && $0.radius <= maxClickRing + 0.01 } ?? false,
+        "mouse click keeps ring radii at 1.0x"
+    )
+    expect(
+        psAdapt.shards.allSatisfy { $0.size >= minShard1x - 0.01 && $0.size <= maxShard1x + 0.01 },
+        "mouse click keeps shard sizes at 1.0x"
+    )
 
     // Headless Metal Renderer smoke test for ring opacity = 0 vs visible ring + typing glyph.
     if let device = MTLCreateSystemDefaultDevice(),

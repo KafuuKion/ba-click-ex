@@ -276,37 +276,107 @@ enum CaretLocator {
         return .none
     }
 
+    struct AXActivationCache {
+        static let retryCooldown: TimeInterval = 0.5
+        static let enhancedVerifyInterval: TimeInterval = 3.0
+        static let maxCachedEntries = 64
+
+        var manualConfirmedPIDs: Set<pid_t> = []
+        var manualLastAttemptAt: [pid_t: TimeInterval] = [:]
+        var enhancedConfirmedPIDs: Set<pid_t> = []
+        var enhancedLastAttemptAt: [pid_t: TimeInterval] = [:]
+        var enhancedLastVerifyAt: [pid_t: TimeInterval] = [:]
+
+        mutating func pruneIfNeeded() {
+            if manualConfirmedPIDs.count >= Self.maxCachedEntries { manualConfirmedPIDs.removeAll() }
+            if manualLastAttemptAt.count >= Self.maxCachedEntries { manualLastAttemptAt.removeAll() }
+            if enhancedConfirmedPIDs.count >= Self.maxCachedEntries { enhancedConfirmedPIDs.removeAll() }
+            if enhancedLastAttemptAt.count >= Self.maxCachedEntries { enhancedLastAttemptAt.removeAll() }
+            if enhancedLastVerifyAt.count >= Self.maxCachedEntries { enhancedLastVerifyAt.removeAll() }
+        }
+
+        func shouldCheckEnhanced(pid: pid_t, forceVerify: Bool, now: TimeInterval) -> Bool {
+            if enhancedConfirmedPIDs.contains(pid) {
+                return forceVerify || (now - (enhancedLastVerifyAt[pid] ?? -.infinity)) >= Self.enhancedVerifyInterval
+            }
+            return forceVerify || (now - (enhancedLastAttemptAt[pid] ?? -.infinity)) >= Self.retryCooldown
+        }
+
+        mutating func recordEnhancedResult(pid: pid_t, enabled: Bool, now: TimeInterval) {
+            pruneIfNeeded()
+            if enabled {
+                enhancedConfirmedPIDs.insert(pid)
+                enhancedLastVerifyAt[pid] = now
+                enhancedLastAttemptAt.removeValue(forKey: pid)
+            } else {
+                enhancedConfirmedPIDs.remove(pid)
+                enhancedLastVerifyAt.removeValue(forKey: pid)
+                enhancedLastAttemptAt[pid] = now
+            }
+        }
+
+        @discardableResult
+        mutating func clearEnhanced(pid: pid_t) -> Bool {
+            let hadConfirmed = enhancedConfirmedPIDs.remove(pid) != nil
+            let hadAttempt = enhancedLastAttemptAt.removeValue(forKey: pid) != nil
+            let hadVerify = enhancedLastVerifyAt.removeValue(forKey: pid) != nil
+            return hadConfirmed || hadAttempt || hadVerify
+        }
+
+        func shouldAttemptManual(pid: pid_t, forceVerify: Bool, now: TimeInterval) -> Bool {
+            if manualConfirmedPIDs.contains(pid) {
+                return false
+            }
+            return forceVerify || (now - (manualLastAttemptAt[pid] ?? -.infinity)) >= Self.retryCooldown
+        }
+
+        mutating func recordManualResult(pid: pid_t, succeeded: Bool, now: TimeInterval) {
+            pruneIfNeeded()
+            if succeeded {
+                manualConfirmedPIDs.insert(pid)
+                manualLastAttemptAt.removeValue(forKey: pid)
+            } else {
+                manualLastAttemptAt[pid] = now
+            }
+        }
+    }
+
     static func activateAccessibilityIfNeeded(
         pid: pid_t,
         kind: TypingAppKind,
         bundleID: String?,
         bundleURL: URL?,
         compat: TypingCompatOptions,
-        manualPIDs: inout Set<pid_t>,
-        enhancedPIDs: inout Set<pid_t>
+        cache: inout AXActivationCache,
+        forceVerify: Bool = false,
+        now: TimeInterval = CACurrentMediaTime()
     ) {
         guard AXIsProcessTrusted() else { return }
         let mode = activationMode(kind: kind, bundleID: bundleID, bundleURL: bundleURL, compat: compat)
-        if mode != .enhancedOnly, enhancedPIDs.remove(pid) != nil {
+        if mode != .enhancedOnly, cache.clearEnhanced(pid: pid) {
             let appEl = AXUIElementCreateApplication(pid)
             AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
         }
-        let attribute: CFString
         switch mode {
         case .none:
             return
         case .manualOnly:
-            guard !manualPIDs.contains(pid) else { return }
-            if manualPIDs.count >= 64 { manualPIDs.removeAll() }
-            manualPIDs.insert(pid)
-            attribute = "AXManualAccessibility" as CFString
+            guard cache.shouldAttemptManual(pid: pid, forceVerify: forceVerify, now: now) else { return }
+            let appEl = AXUIElementCreateApplication(pid)
+            let err = AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            cache.recordManualResult(pid: pid, succeeded: err == .success, now: now)
         case .enhancedOnly:
-            guard !enhancedPIDs.contains(pid) else { return }
-            if enhancedPIDs.count >= 64 { enhancedPIDs.removeAll() }
-            enhancedPIDs.insert(pid)
-            attribute = "AXEnhancedUserInterface" as CFString
+            guard cache.shouldCheckEnhanced(pid: pid, forceVerify: forceVerify, now: now) else { return }
+            let appEl = AXUIElementCreateApplication(pid)
+            if boolAttribute(appEl, "AXEnhancedUserInterface" as CFString) == true {
+                cache.recordEnhancedResult(pid: pid, enabled: true, now: now)
+                return
+            }
+            let err = AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+            let readback = boolAttribute(appEl, "AXEnhancedUserInterface" as CFString)
+            let active = (readback == true) || (readback == nil && err == .success)
+            cache.recordEnhancedResult(pid: pid, enabled: active, now: now)
         }
-        AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), attribute, kCFBooleanTrue)
     }
 
     static func isEditableElement(
@@ -683,6 +753,17 @@ enum CaretLocator {
         var pair: (source: CGRect, target: CGRect)?
     }
 
+    static func isCaretRect(_ rect: CGRect, withinEditableFrame editableFrame: CGRect?) -> Bool {
+        guard let editableFrame,
+              isFiniteRect(editableFrame),
+              editableFrame != .zero else {
+            return true
+        }
+        guard isFiniteRect(rect) else { return false }
+        let expanded = editableFrame.insetBy(dx: -12, dy: -12)
+        return expanded.contains(CGPoint(x: rect.midX, y: rect.midY))
+    }
+
     static func queryCaret(
         pid: pid_t,
         kind: TypingAppKind,
@@ -691,8 +772,7 @@ enum CaretLocator {
         compat: TypingCompatOptions,
         primaryScreenHeight: CGFloat,
         screenFrames: [NSRect],
-        axManualEnabledPIDs: inout Set<pid_t>,
-        axEnhancedEnabledPIDs: inout Set<pid_t>,
+        axActivationCache: inout AXActivationCache,
         cachedZoomFrames: inout CachedZoomFrames
     ) -> CaretAnchor? {
         guard AXIsProcessTrusted(),
@@ -706,8 +786,8 @@ enum CaretLocator {
             bundleID: bundleID,
             bundleURL: bundleURL,
             compat: compat,
-            manualPIDs: &axManualEnabledPIDs,
-            enhancedPIDs: &axEnhancedEnabledPIDs
+            cache: &axActivationCache,
+            forceVerify: false
         )
 
         let appElement = AXUIElementCreateApplication(pid)
@@ -818,9 +898,14 @@ enum CaretLocator {
                         }
                     }
 
-                    // Walk up to 2 prev/next markers (skips zero-width \u{200B} sentinels in Feishu/ProseMirror).
+                    let mappedEditableFrame = attributeWithFallback(primary: editableEl, fallback: focused, read: frameAttribute).map(mapWebRect)
+
+                    // Walk up to 2 prev/next markers (skips zero-width \u{200B} sentinels in Feishu/ProseMirror),
+                    // confined to editableEl so stepping never escapes to sibling toolbar controls.
                     if let anchor = markerStepCaret(
                         target: target,
+                        editableEl: editableEl,
+                        editableFrame: mappedEditableFrame,
                         startMarker: startMarker,
                         forward: false,
                         edge: .trailing,
@@ -829,6 +914,8 @@ enum CaretLocator {
                         mapWebRect: mapWebRect
                     ) ?? markerStepCaret(
                         target: target,
+                        editableEl: editableEl,
+                        editableFrame: mappedEditableFrame,
                         startMarker: startMarker,
                         forward: true,
                         edge: .leading,
@@ -838,31 +925,39 @@ enum CaretLocator {
                     ) {
                         return anchor
                     }
-                }
 
-                // Empty input box fallback: Chromium/Gecko often returns (x, y, 0, 0).
-                if let mappedRect = rawMarkerRect, mappedRect.height < 4 {
-                    let mappedFrame = attributeWithFallback(primary: editableEl, fallback: focused, read: frameAttribute).map(mapWebRect)
+                    // Empty input box fallback: Chromium/Gecko often returns (x, y, 0, 0).
+                    if let mappedRect = rawMarkerRect, mappedRect.height < 4 {
+                        if let anchor = validatedZeroHeightMarkerCaret(
+                            origin: mappedRect.origin,
+                            elementAXFrame: mappedEditableFrame,
+                            primaryScreenHeight: primaryScreenHeight,
+                            screenFrames: screenFrames
+                        ) {
+                            return anchor
+                        }
+                    }
+
+                    // Empty rich-text block fallback (Antigravity / Lexical / ProseMirror):
+                    // collapsed marker returns the full-row single-line rect (width > 200).
+                    if let blockRect = collapsedMappedRect,
+                       blockRect.width > 200,
+                       blockRect.height >= 4,
+                       blockRect.height <= 48 {
+                        if let anchor = validatedSingleLineBlockCaret(
+                            fromAXRect: blockRect,
+                            elementAXFrame: mappedEditableFrame,
+                            primaryScreenHeight: primaryScreenHeight,
+                            screenFrames: screenFrames
+                        ) {
+                            return anchor
+                        }
+                    }
+                } else if let mappedRect = rawMarkerRect, mappedRect.height < 4 {
+                    let mappedEditableFrame = attributeWithFallback(primary: editableEl, fallback: focused, read: frameAttribute).map(mapWebRect)
                     if let anchor = validatedZeroHeightMarkerCaret(
                         origin: mappedRect.origin,
-                        elementAXFrame: mappedFrame,
-                        primaryScreenHeight: primaryScreenHeight,
-                        screenFrames: screenFrames
-                    ) {
-                        return anchor
-                    }
-                }
-
-                // Empty rich-text block fallback (Antigravity / Lexical / ProseMirror):
-                // collapsed marker returns the full-row single-line rect (width > 200).
-                if let blockRect = collapsedMappedRect,
-                   blockRect.width > 200,
-                   blockRect.height >= 4,
-                   blockRect.height <= 48 {
-                    let mappedFrame = attributeWithFallback(primary: editableEl, fallback: focused, read: frameAttribute).map(mapWebRect)
-                    if let anchor = validatedSingleLineBlockCaret(
-                        fromAXRect: blockRect,
-                        elementAXFrame: mappedFrame,
+                        elementAXFrame: mappedEditableFrame,
                         primaryScreenHeight: primaryScreenHeight,
                         screenFrames: screenFrames
                     ) {
@@ -930,8 +1025,39 @@ enum CaretLocator {
         return read(fallback)
     }
 
+    private static func isMarkerWithinEditable(
+        _ marker: CFTypeRef,
+        on target: AXUIElement,
+        editableEl: AXUIElement
+    ) -> Bool {
+        guard let ownerRef = parameterizedAttribute(target, "AXUIElementForTextMarker" as CFString, marker) else {
+            return true
+        }
+        var current: AXUIElement? = (ownerRef as! AXUIElement)
+        for _ in 0..<8 {
+            guard let el = current else { break }
+            if CFEqual(el, editableEl) {
+                return true
+            }
+            let role = stringAttribute(el, kAXRoleAttribute as CFString)
+            if role == "AXToolbar"
+                || role == "AXButton"
+                || role == "AXPopUpButton"
+                || role == "AXMenuBar"
+                || role == "AXTabGroup"
+                || role == "AXWebArea"
+                || role == "AXWindow" {
+                return false
+            }
+            current = parentElement(of: el)
+        }
+        return false
+    }
+
     private static func markerStepCaret(
         target: AXUIElement,
+        editableEl: AXUIElement,
+        editableFrame: CGRect?,
         startMarker: CFTypeRef,
         forward: Bool,
         edge: CaretHorizontalEdge,
@@ -943,18 +1069,24 @@ enum CaretLocator {
         var cursor: CFTypeRef? = parameterizedAttribute(target, attr, startMarker)
         for _ in 0..<2 {
             guard let stepMarker = cursor else { break }
+            guard isMarkerWithinEditable(stepMarker, on: target, editableEl: editableEl) else {
+                break
+            }
             let range = forward
                 ? makeMarkerRange(from: startMarker, to: stepMarker, on: target)
                 : makeMarkerRange(from: stepMarker, to: startMarker, on: target)
             if let range,
-               let rect = boundsForTextMarkerRange(target, range),
-               let anchor = validatedCaret(
-                   fromAXRect: mapWebRect(rect),
-                   primaryScreenHeight: primaryScreenHeight,
-                   screenFrames: screenFrames,
-                   edge: edge
-               ) {
-                return anchor
+               let rect = boundsForTextMarkerRange(target, range) {
+                let mapped = mapWebRect(rect)
+                if isCaretRect(mapped, withinEditableFrame: editableFrame),
+                   let anchor = validatedCaret(
+                       fromAXRect: mapped,
+                       primaryScreenHeight: primaryScreenHeight,
+                       screenFrames: screenFrames,
+                       edge: edge
+                   ) {
+                    return anchor
+                }
             }
             cursor = parameterizedAttribute(target, attr, stepMarker)
         }
@@ -1300,8 +1432,7 @@ final class TypingMonitor {
 
     private var keyMonitor: Any?
     private let axQueue = DispatchQueue(label: "local.ba-click-ex.caret", qos: .userInteractive)
-    private var axManualEnabledPIDs: Set<pid_t> = []
-    private var axEnhancedEnabledPIDs: Set<pid_t> = []
+    private var axActivationCache = CaretLocator.AXActivationCache()
     private var appKindByPID: [pid_t: TypingAppKind] = [:]
     private var cachedZoomFrames = CaretLocator.CachedZoomFrames()
     private let lock = NSLock()
@@ -1389,8 +1520,8 @@ final class TypingMonitor {
                 bundleID: bundleID,
                 bundleURL: bundleURL,
                 compat: compat,
-                manualPIDs: &self.axManualEnabledPIDs,
-                enhancedPIDs: &self.axEnhancedEnabledPIDs
+                cache: &self.axActivationCache,
+                forceVerify: true
             )
         }
     }
@@ -1466,8 +1597,7 @@ final class TypingMonitor {
                 compat: compat,
                 primaryScreenHeight: primaryScreenHeight,
                 screenFrames: screenFrames,
-                axManualEnabledPIDs: &self.axManualEnabledPIDs,
-                axEnhancedEnabledPIDs: &self.axEnhancedEnabledPIDs,
+                axActivationCache: &self.axActivationCache,
                 cachedZoomFrames: &self.cachedZoomFrames
             )
             self.lock.lock()
