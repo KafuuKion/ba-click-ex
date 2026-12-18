@@ -260,17 +260,6 @@ enum CaretLocator {
         return .native
     }
 
-    static func matchesEnhancedAXList(
-        bundleID: String?,
-        bundleURL: URL?,
-        list: [DisabledApp]
-    ) -> Bool {
-        DisabledAppMatcher.isBlocked(
-            listed: list,
-            running: [(bundleIdentifier: bundleID, path: bundleURL?.path)]
-        )
-    }
-
     static func activationMode(
         kind: TypingAppKind,
         bundleID: String?,
@@ -278,18 +267,13 @@ enum CaretLocator {
         compat: TypingCompatOptions
     ) -> AXActivationMode {
         if compat.enhancedAXEnabled,
-           matchesEnhancedAXList(bundleID: bundleID, bundleURL: bundleURL, list: compat.enhancedAXApps) {
+           DisabledAppMatcher.isBlocked(listed: compat.enhancedAXApps, running: [(bundleIdentifier: bundleID, path: bundleURL?.path)]) {
             return .enhancedOnly
         }
         if (kind == .electron || kind == .chromiumBrowser), compat.electronManualAX {
             return .manualOnly
         }
         return .none
-    }
-
-    static func isChromiumOrElectron(bundleID: String?) -> Bool {
-        let kind = classifyApp(bundleID: bundleID, bundleURL: nil)
-        return kind == .chromiumBrowser || kind == .electron
     }
 
     static func activateAccessibilityIfNeeded(
@@ -307,22 +291,22 @@ enum CaretLocator {
             let appEl = AXUIElementCreateApplication(pid)
             AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
         }
+        let attribute: CFString
         switch mode {
         case .none:
             return
         case .manualOnly:
             guard !manualPIDs.contains(pid) else { return }
-            let appEl = AXUIElementCreateApplication(pid)
-            AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue)
             if manualPIDs.count >= 64 { manualPIDs.removeAll() }
             manualPIDs.insert(pid)
+            attribute = "AXManualAccessibility" as CFString
         case .enhancedOnly:
             guard !enhancedPIDs.contains(pid) else { return }
-            let appEl = AXUIElementCreateApplication(pid)
-            AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
             if enhancedPIDs.count >= 64 { enhancedPIDs.removeAll() }
             enhancedPIDs.insert(pid)
+            attribute = "AXEnhancedUserInterface" as CFString
         }
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), attribute, kCFBooleanTrue)
     }
 
     static func isEditableElement(
@@ -359,6 +343,61 @@ enum CaretLocator {
         case trailing
     }
 
+    private static func isFiniteRect(_ rect: CGRect) -> Bool {
+        rect.origin.x.isFinite
+            && rect.origin.y.isFinite
+            && rect.size.width.isFinite
+            && rect.size.height.isFinite
+    }
+
+    private static func validatedOnScreenAnchor(
+        axX: CGFloat,
+        axCenterY: CGFloat,
+        height: CGFloat,
+        primaryScreenHeight: CGFloat,
+        screenFrames: [NSRect]
+    ) -> CaretAnchor? {
+        guard axX.isFinite,
+              axCenterY.isFinite,
+              primaryScreenHeight.isFinite,
+              primaryScreenHeight > 0 else {
+            return nil
+        }
+        let point = NSPoint(x: axX, y: primaryScreenHeight - axCenterY)
+        guard screenFrames.contains(where: { $0.insetBy(dx: -8, dy: -8).contains(point) }) else {
+            return nil
+        }
+        return CaretAnchor(point: point, height: height)
+    }
+
+    private static func measuredPrefixWidth(
+        text: String?,
+        utf16Location: Int,
+        maxChars: Int,
+        rejectNewlines: Bool = false,
+        stripZeroWidth: Bool = false,
+        font: NSFont
+    ) -> CGFloat? {
+        guard let text, !text.isEmpty, utf16Location > 0 else { return 0 }
+        let utf16 = text.utf16
+        let targetCount = min(utf16Location, min(utf16.count, maxChars))
+        guard targetCount > 0 else { return 0 }
+        let endIdx = utf16.index(utf16.startIndex, offsetBy: targetCount)
+        var prefix = String(utf16[..<endIdx]) ?? ""
+        if rejectNewlines && (prefix.contains("\n") || prefix.contains("\r")) {
+            return nil
+        }
+        if stripZeroWidth {
+            prefix = prefix
+                .replacingOccurrences(of: "\u{200B}", with: "")
+                .replacingOccurrences(of: "\u{FEFF}", with: "")
+        }
+        guard !prefix.isEmpty else { return 0 }
+        let attr = NSAttributedString(string: prefix, attributes: [.font: font])
+        let line = CTLineCreateWithAttributedString(attr)
+        return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+    }
+
     static func appKitPoint(
         fromAXRect axRect: CGRect,
         primaryScreenHeight: CGFloat,
@@ -370,65 +409,30 @@ enum CaretLocator {
         case .center: x = axRect.midX
         case .trailing: x = axRect.maxX
         }
-        let y = primaryScreenHeight - axRect.midY
-        return NSPoint(x: x, y: y)
-    }
-
-    static func appKitPoint(
-        fromAXRect axRect: CGRect,
-        primaryScreenHeight: CGFloat,
-        useTrailingEdge: Bool = false
-    ) -> NSPoint {
-        appKitPoint(
-            fromAXRect: axRect,
-            primaryScreenHeight: primaryScreenHeight,
-            edge: useTrailingEdge ? .trailing : .center
-        )
+        return NSPoint(x: x, y: primaryScreenHeight - axRect.midY)
     }
 
     static func validatedCaret(
         fromAXRect axRect: CGRect,
         primaryScreenHeight: CGFloat,
         screenFrames: [NSRect],
-        edge: CaretHorizontalEdge
+        edge: CaretHorizontalEdge = .center
     ) -> CaretAnchor? {
-        guard axRect.origin.x.isFinite,
-              axRect.origin.y.isFinite,
-              axRect.size.width.isFinite,
-              axRect.size.height.isFinite,
-              primaryScreenHeight.isFinite,
-              primaryScreenHeight > 0 else {
-            return nil
-        }
-        guard axRect != .zero,
+        guard isFiniteRect(axRect),
+              axRect != .zero,
               axRect.height >= 4,
               axRect.height <= 200,
               axRect.width >= 0,
               axRect.width <= 200 else {
             return nil
         }
-        let point = appKitPoint(
-            fromAXRect: axRect,
+        let point = appKitPoint(fromAXRect: axRect, primaryScreenHeight: primaryScreenHeight, edge: edge)
+        return validatedOnScreenAnchor(
+            axX: point.x,
+            axCenterY: axRect.midY,
+            height: axRect.height,
             primaryScreenHeight: primaryScreenHeight,
-            edge: edge
-        )
-        guard screenFrames.contains(where: { $0.insetBy(dx: -8, dy: -8).contains(point) }) else {
-            return nil
-        }
-        return CaretAnchor(point: point, height: axRect.height)
-    }
-
-    static func validatedCaret(
-        fromAXRect axRect: CGRect,
-        primaryScreenHeight: CGFloat,
-        screenFrames: [NSRect],
-        useTrailingEdge: Bool = false
-    ) -> CaretAnchor? {
-        validatedCaret(
-            fromAXRect: axRect,
-            primaryScreenHeight: primaryScreenHeight,
-            screenFrames: screenFrames,
-            edge: useTrailingEdge ? .trailing : .center
+            screenFrames: screenFrames
         )
     }
 
@@ -444,10 +448,7 @@ enum CaretLocator {
         probeCharRect: CGRect? = nil
     ) -> CGRect {
         guard zeroRect != .zero,
-              zeroRect.origin.x.isFinite,
-              zeroRect.origin.y.isFinite,
-              zeroRect.size.width.isFinite,
-              zeroRect.size.height.isFinite,
+              isFiniteRect(zeroRect),
               zeroRect.height >= 4,
               zeroRect.height <= 200 else {
             return zeroRect
@@ -461,12 +462,7 @@ enum CaretLocator {
            abs(pChar.height - pZero.height) <= 4 {
             let dy = pChar.minY - pZero.minY
             if abs(dy - pZero.height) <= 3 {
-                return CGRect(
-                    x: zeroRect.minX,
-                    y: zeroRect.minY + zeroRect.height,
-                    width: zeroRect.width,
-                    height: zeroRect.height
-                )
+                return zeroRect.offsetBy(dx: 0, dy: zeroRect.height)
             }
             if abs(dy) <= 3 {
                 return zeroRect
@@ -475,26 +471,14 @@ enum CaretLocator {
 
         // Signal 2: Top-edge frame check for empty fields or all-newline buffers.
         if let frame = elementAXFrame, frame != .zero {
-            if zeroRect.minY < frame.minY - 2,
-               (zeroRect.minY + zeroRect.height) >= frame.minY - 2,
-               (zeroRect.minY + zeroRect.height * 2) <= frame.maxY + 6 {
-                return CGRect(
-                    x: zeroRect.minX,
-                    y: zeroRect.minY + zeroRect.height,
-                    width: zeroRect.width,
-                    height: zeroRect.height
-                )
-            }
-            if let pZero = probeZeroRect,
-               pZero.height >= 4,
-               pZero.minY < frame.minY - 2,
-               (pZero.minY + pZero.height) >= frame.minY - 2 {
-                return CGRect(
-                    x: zeroRect.minX,
-                    y: zeroRect.minY + zeroRect.height,
-                    width: zeroRect.width,
-                    height: zeroRect.height
-                )
+            let zeroAboveTop = zeroRect.minY < frame.minY - 2
+                && (zeroRect.minY + zeroRect.height) >= frame.minY - 2
+                && (zeroRect.minY + zeroRect.height * 2) <= frame.maxY + 6
+            let probeAboveTop = probeZeroRect.map {
+                $0.height >= 4 && $0.minY < frame.minY - 2 && ($0.minY + $0.height) >= frame.minY - 2
+            } ?? false
+            if zeroAboveTop || probeAboveTop {
+                return zeroRect.offsetBy(dx: 0, dy: zeroRect.height)
             }
         }
 
@@ -517,7 +501,6 @@ enum CaretLocator {
               abs(scale - 1.0) >= 0.03 else {
             return false
         }
-        // Guard against unzoomed inset sub-frames where origin is not scaled.
         return abs(source.minX * scale - target.minX) <= max(24, target.width * 0.03)
             && abs(source.minY * scale - target.minY) <= max(24, target.height * 0.03)
     }
@@ -554,44 +537,33 @@ enum CaretLocator {
         primaryScreenHeight: CGFloat,
         screenFrames: [NSRect]
     ) -> CaretAnchor? {
-        guard origin.x.isFinite,
-              origin.y.isFinite,
-              primaryScreenHeight.isFinite,
-              primaryScreenHeight > 0,
-              let frame = elementAXFrame,
+        guard let frame = elementAXFrame,
               frame != .zero,
               frame.width >= 4,
-              frame.height >= 8 else {
-            return nil
-        }
-        guard frame.insetBy(dx: -4, dy: -4).contains(origin) else {
+              frame.height >= 8,
+              frame.insetBy(dx: -4, dy: -4).contains(origin) else {
             return nil
         }
         let synthesizedHeight = min(max(frame.height * 0.65, 14), 24)
-        let centerY = origin.y + synthesizedHeight * 0.5
-        let point = NSPoint(x: origin.x, y: primaryScreenHeight - centerY)
-        guard screenFrames.contains(where: { $0.insetBy(dx: -8, dy: -8).contains(point) }) else {
-            return nil
-        }
-        return CaretAnchor(point: point, height: synthesizedHeight)
+        return validatedOnScreenAnchor(
+            axX: origin.x,
+            axCenterY: origin.y + synthesizedHeight * 0.5,
+            height: synthesizedHeight,
+            primaryScreenHeight: primaryScreenHeight,
+            screenFrames: screenFrames
+        )
     }
 
     /// Fallback for empty rich-text paragraphs (e.g. Antigravity / Lexical /
     /// ProseMirror) where a collapsed `start..start` TextMarker returns the
-    /// single-line empty block rect `(caretX, lineTopY, blockWidth, lineHeight)`
-    /// with `width > 200` and single-line height (`4...48pt`).
+    /// single-line empty block rect `(caretX, lineTopY, blockWidth, lineHeight)`.
     static func validatedSingleLineBlockCaret(
         fromAXRect axRect: CGRect,
         elementAXFrame: CGRect?,
         primaryScreenHeight: CGFloat,
         screenFrames: [NSRect]
     ) -> CaretAnchor? {
-        guard axRect.origin.x.isFinite,
-              axRect.origin.y.isFinite,
-              axRect.size.width.isFinite,
-              axRect.size.height.isFinite,
-              primaryScreenHeight.isFinite,
-              primaryScreenHeight > 0,
+        guard isFiniteRect(axRect),
               axRect.width > 200,
               axRect.height >= 4,
               axRect.height <= 48,
@@ -600,11 +572,13 @@ enum CaretLocator {
               frame.insetBy(dx: -8, dy: -8).contains(CGPoint(x: axRect.minX, y: axRect.midY)) else {
             return nil
         }
-        let point = NSPoint(x: axRect.minX, y: primaryScreenHeight - axRect.midY)
-        guard screenFrames.contains(where: { $0.insetBy(dx: -8, dy: -8).contains(point) }) else {
-            return nil
-        }
-        return CaretAnchor(point: point, height: axRect.height)
+        return validatedOnScreenAnchor(
+            axX: axRect.minX,
+            axCenterY: axRect.midY,
+            height: axRect.height,
+            primaryScreenHeight: primaryScreenHeight,
+            screenFrames: screenFrames
+        )
     }
 
     /// Fallback for single-line AXTextField / AXSearchField / AXComboBox controls
@@ -618,51 +592,37 @@ enum CaretLocator {
         primaryScreenHeight: CGFloat,
         screenFrames: [NSRect]
     ) -> CaretAnchor? {
-        guard primaryScreenHeight.isFinite,
-              primaryScreenHeight > 0,
-              caretUTF16Location >= 0,
+        guard caretUTF16Location >= 0,
               let frame = elementAXFrame,
-              frame.origin.x.isFinite,
-              frame.origin.y.isFinite,
-              frame.size.width.isFinite,
-              frame.size.height.isFinite,
+              isFiniteRect(frame),
               frame != .zero,
               frame.width >= 20,
               frame.height >= 12,
               frame.height <= 48 else {
             return nil
         }
-
+        let resolvedFont = font ?? NSFont.systemFont(
+            ofSize: min(max(frame.height * 0.58, 13), 15),
+            weight: .medium
+        )
+        let prefixWidth = measuredPrefixWidth(
+            text: text,
+            utf16Location: caretUTF16Location,
+            maxChars: 256,
+            font: resolvedFont
+        ) ?? 0
         let leadingPadding = min(max(frame.height * 0.25, 6), 12)
-        var prefixWidth: CGFloat = 0
-        if let text, !text.isEmpty, caretUTF16Location > 0 {
-            let utf16 = text.utf16
-            let targetCount = min(caretUTF16Location, min(utf16.count, 256))
-            if targetCount > 0 {
-                let endIdx = utf16.index(utf16.startIndex, offsetBy: targetCount)
-                let prefix = String(utf16[..<endIdx]) ?? ""
-                if !prefix.isEmpty {
-                    let resolvedFont = font ?? NSFont.systemFont(
-                        ofSize: min(max(frame.height * 0.58, 13), 15),
-                        weight: .medium
-                    )
-                    let attr = NSAttributedString(string: prefix, attributes: [.font: resolvedFont])
-                    let line = CTLineCreateWithAttributedString(attr)
-                    prefixWidth = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-                }
-            }
-        }
-
         let clampedX = min(
             max(frame.minX + leadingPadding + prefixWidth, frame.minX + leadingPadding),
             frame.maxX - leadingPadding
         )
-        let caretHeight = min(max(frame.height * 0.72, 14), 24)
-        let point = NSPoint(x: clampedX, y: primaryScreenHeight - frame.midY)
-        guard screenFrames.contains(where: { $0.insetBy(dx: -8, dy: -8).contains(point) }) else {
-            return nil
-        }
-        return CaretAnchor(point: point, height: caretHeight)
+        return validatedOnScreenAnchor(
+            axX: clampedX,
+            axCenterY: frame.midY,
+            height: min(max(frame.height * 0.72, 14), 24),
+            primaryScreenHeight: primaryScreenHeight,
+            screenFrames: screenFrames
+        )
     }
 
     /// Fallback for empty or short first-line `AXTextArea` boxes (such as QQ)
@@ -675,83 +635,37 @@ enum CaretLocator {
         primaryScreenHeight: CGFloat,
         screenFrames: [NSRect]
     ) -> CaretAnchor? {
-        guard primaryScreenHeight.isFinite,
-              primaryScreenHeight > 0,
-              caretUTF16Location >= 0,
+        guard caretUTF16Location >= 0,
               let frame = elementAXFrame,
-              frame.origin.x.isFinite,
-              frame.origin.y.isFinite,
-              frame.size.width.isFinite,
-              frame.size.height.isFinite,
+              isFiniteRect(frame),
               frame != .zero,
               frame.width >= 20,
               frame.height >= 16 else {
             return nil
         }
-
-        let leadingPadding: CGFloat = 20
-        let x: CGFloat
-        if let text, !text.isEmpty, caretUTF16Location > 0 {
-            guard caretUTF16Location <= 64 else { return nil }
-            let utf16 = text.utf16
-            let targetCount = min(caretUTF16Location, utf16.count)
-            let endIdx = utf16.index(utf16.startIndex, offsetBy: targetCount)
-            let rawPrefix = String(utf16[..<endIdx]) ?? ""
-            if rawPrefix.contains("\n") || rawPrefix.contains("\r") {
-                return nil
-            }
-            let prefix = rawPrefix
-                .replacingOccurrences(of: "\u{200B}", with: "")
-                .replacingOccurrences(of: "\u{FEFF}", with: "")
-            var prefixWidth: CGFloat = 0
-            if !prefix.isEmpty {
-                let font = NSFont.systemFont(ofSize: 14)
-                let attr = NSAttributedString(string: prefix, attributes: [.font: font])
-                let line = CTLineCreateWithAttributedString(attr)
-                prefixWidth = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-            }
-            x = min(max(frame.minX + leadingPadding + prefixWidth, frame.minX + leadingPadding), frame.maxX - 8)
-        } else {
-            x = min(frame.minX + leadingPadding, frame.maxX - 4)
-        }
-
-        let caretHeight = min(max(frame.height * 0.5, 14), 18)
-        let centerY = min(frame.minY + 14, frame.midY)
-        let point = NSPoint(x: x, y: primaryScreenHeight - centerY)
-        guard screenFrames.contains(where: { $0.insetBy(dx: -8, dy: -8).contains(point) }) else {
+        if let text, !text.isEmpty, caretUTF16Location > 64 {
             return nil
         }
-        return CaretAnchor(point: point, height: caretHeight)
-    }
-
-    /// Fallback for empty multi-line Electron/Chromium `AXTextArea` boxes (such as QQ)
-    /// when `AXSelectedTextMarkerRange` bleeds into an adjacent non-text toolbar item.
-    static func estimatedEmptyTextAreaCaret(
-        elementAXFrame: CGRect?,
-        primaryScreenHeight: CGFloat,
-        screenFrames: [NSRect]
-    ) -> CaretAnchor? {
-        estimatedFirstLineTextAreaCaret(
-            text: nil,
-            caretUTF16Location: 0,
-            elementAXFrame: elementAXFrame,
+        guard let prefixWidth = measuredPrefixWidth(
+            text: text,
+            utf16Location: caretUTF16Location,
+            maxChars: 64,
+            rejectNewlines: true,
+            stripZeroWidth: true,
+            font: NSFont.systemFont(ofSize: 14)
+        ) else {
+            return nil
+        }
+        let leadingPadding: CGFloat = 20
+        let maxX = (text?.isEmpty != false || caretUTF16Location == 0) ? (frame.maxX - 4) : (frame.maxX - 8)
+        let x = min(max(frame.minX + leadingPadding + prefixWidth, frame.minX + leadingPadding), maxX)
+        return validatedOnScreenAnchor(
+            axX: x,
+            axCenterY: min(frame.minY + 14, frame.midY),
+            height: min(max(frame.height * 0.5, 14), 18),
             primaryScreenHeight: primaryScreenHeight,
             screenFrames: screenFrames
         )
-    }
-
-    static func validatedCaretPoint(
-        fromAXRect axRect: CGRect,
-        primaryScreenHeight: CGFloat,
-        screenFrames: [NSRect],
-        useTrailingEdge: Bool = false
-    ) -> NSPoint? {
-        validatedCaret(
-            fromAXRect: axRect,
-            primaryScreenHeight: primaryScreenHeight,
-            screenFrames: screenFrames,
-            useTrailingEdge: useTrailingEdge
-        )?.point
     }
 
     /// Shifts `anchor.point` vertically in proportion to the active caret height
@@ -825,15 +739,15 @@ enum CaretLocator {
         let markerTarget = markerInfo?.element
         let selectedMarkerRange = markerInfo?.markerRange
 
-        let editableEl = resolveEditableElement(
+        guard let resolved = resolveEditableElement(
             focused: focused,
             markerTarget: markerTarget,
             selectedMarkerRange: selectedMarkerRange,
             hasRangeOrMarker: selectedRange != nil || selectedMarkerRange != nil
-        )
-        guard let editableEl else {
+        ) else {
             return nil
         }
+        let editableEl = resolved.element
 
         let zoomFrames: (source: CGRect, target: CGRect)?
         if kind != .native || markerTarget != nil {
@@ -841,9 +755,9 @@ enum CaretLocator {
             if cachedZoomFrames.pid == pid && (now - cachedZoomFrames.timestamp) < 0.4 {
                 zoomFrames = cachedZoomFrames.pair
             } else {
-                let resolved = findZoomTransformFrames(startingAt: markerTarget ?? focused)
-                cachedZoomFrames = CachedZoomFrames(pid: pid, timestamp: now, pair: resolved)
-                zoomFrames = resolved
+                let resolvedZoom = findZoomTransformFrames(startingAt: markerTarget ?? focused)
+                cachedZoomFrames = CachedZoomFrames(pid: pid, timestamp: now, pair: resolvedZoom)
+                zoomFrames = resolvedZoom
             }
         } else {
             zoomFrames = nil
@@ -872,18 +786,18 @@ enum CaretLocator {
 
         // 2) TextMarker-based bounds (Chrome, Electron, Firefox, WebKit).
         if let target = markerTarget, let mr = selectedMarkerRange {
-            let start = startMarker(of: mr, on: target)
-            let markerValid = start.map {
-                isMarkerOwnerValid(startMarker: $0, on: target, editableEl: editableEl)
-            } ?? true
+            let start = resolved.startMarker ?? startMarker(of: mr, on: target)
+            let markerValid = resolved.walkedUpFromOwner || (start.map {
+                isMarkerOwnerValid(startMarker: $0, preResolvedOwner: resolved.owner, on: target, editableEl: editableEl)
+            } ?? true)
 
             if markerValid {
-                if let rect = boundsForTextMarkerRange(target, mr),
+                let rawMarkerRect = boundsForTextMarkerRange(target, mr).map(mapWebRect)
+                if let rect = rawMarkerRect,
                    let anchor = validatedCaret(
-                       fromAXRect: mapWebRect(rect),
+                       fromAXRect: rect,
                        primaryScreenHeight: primaryScreenHeight,
-                       screenFrames: screenFrames,
-                       edge: .center
+                       screenFrames: screenFrames
                    ) {
                     return anchor
                 }
@@ -898,62 +812,44 @@ enum CaretLocator {
                         if let anchor = validatedCaret(
                             fromAXRect: mapped,
                             primaryScreenHeight: primaryScreenHeight,
-                            screenFrames: screenFrames,
-                            edge: .center
-                        ) {
-                            return anchor
-                        }
-                    }
-
-                    // Walk up to 2 previous markers (skips zero-width \u{200B} sentinels in Feishu/ProseMirror).
-                    var prevCursor: CFTypeRef? = parameterizedAttribute(target, "AXPreviousTextMarkerForTextMarker" as CFString, startMarker)
-                    for _ in 0..<2 {
-                        guard let prevMarker = prevCursor else { break }
-                        if let prevRange = makeMarkerRange(from: prevMarker, to: startMarker, on: target),
-                           let rect = boundsForTextMarkerRange(target, prevRange),
-                           let anchor = validatedCaret(
-                               fromAXRect: mapWebRect(rect),
-                               primaryScreenHeight: primaryScreenHeight,
-                               screenFrames: screenFrames,
-                               edge: .trailing
-                           ) {
-                            return anchor
-                        }
-                        prevCursor = parameterizedAttribute(target, "AXPreviousTextMarkerForTextMarker" as CFString, prevMarker)
-                    }
-
-                    // Walk up to 2 next markers -> leading edge.
-                    var nextCursor: CFTypeRef? = parameterizedAttribute(target, "AXNextTextMarkerForTextMarker" as CFString, startMarker)
-                    for _ in 0..<2 {
-                        guard let nextMarker = nextCursor else { break }
-                        if let nextRange = makeMarkerRange(from: startMarker, to: nextMarker, on: target),
-                           let rect = boundsForTextMarkerRange(target, nextRange),
-                           let anchor = validatedCaret(
-                               fromAXRect: mapWebRect(rect),
-                               primaryScreenHeight: primaryScreenHeight,
-                               screenFrames: screenFrames,
-                               edge: .leading
-                           ) {
-                            return anchor
-                        }
-                        nextCursor = parameterizedAttribute(target, "AXNextTextMarkerForTextMarker" as CFString, nextMarker)
-                    }
-                }
-
-                // Empty input box fallback: Chromium/Gecko often returns (x, y, 0, 0).
-                if let rect = boundsForTextMarkerRange(target, mr) {
-                    let mappedRect = mapWebRect(rect)
-                    if mappedRect.height < 4 {
-                        let frame = frameAttribute(editableEl) ?? frameAttribute(focused)
-                        let mappedFrame = frame.map(mapWebRect)
-                        if let anchor = validatedZeroHeightMarkerCaret(
-                            origin: mappedRect.origin,
-                            elementAXFrame: mappedFrame,
-                            primaryScreenHeight: primaryScreenHeight,
                             screenFrames: screenFrames
                         ) {
                             return anchor
                         }
+                    }
+
+                    // Walk up to 2 prev/next markers (skips zero-width \u{200B} sentinels in Feishu/ProseMirror).
+                    if let anchor = markerStepCaret(
+                        target: target,
+                        startMarker: startMarker,
+                        forward: false,
+                        edge: .trailing,
+                        primaryScreenHeight: primaryScreenHeight,
+                        screenFrames: screenFrames,
+                        mapWebRect: mapWebRect
+                    ) ?? markerStepCaret(
+                        target: target,
+                        startMarker: startMarker,
+                        forward: true,
+                        edge: .leading,
+                        primaryScreenHeight: primaryScreenHeight,
+                        screenFrames: screenFrames,
+                        mapWebRect: mapWebRect
+                    ) {
+                        return anchor
+                    }
+                }
+
+                // Empty input box fallback: Chromium/Gecko often returns (x, y, 0, 0).
+                if let mappedRect = rawMarkerRect, mappedRect.height < 4 {
+                    let mappedFrame = attributeWithFallback(primary: editableEl, fallback: focused, read: frameAttribute).map(mapWebRect)
+                    if let anchor = validatedZeroHeightMarkerCaret(
+                        origin: mappedRect.origin,
+                        elementAXFrame: mappedFrame,
+                        primaryScreenHeight: primaryScreenHeight,
+                        screenFrames: screenFrames
+                    ) {
+                        return anchor
                     }
                 }
 
@@ -963,8 +859,7 @@ enum CaretLocator {
                    blockRect.width > 200,
                    blockRect.height >= 4,
                    blockRect.height <= 48 {
-                    let frame = frameAttribute(editableEl) ?? frameAttribute(focused)
-                    let mappedFrame = frame.map(mapWebRect)
+                    let mappedFrame = attributeWithFallback(primary: editableEl, fallback: focused, read: frameAttribute).map(mapWebRect)
                     if let anchor = validatedSingleLineBlockCaret(
                         fromAXRect: blockRect,
                         elementAXFrame: mappedFrame,
@@ -978,15 +873,15 @@ enum CaretLocator {
         }
 
         // 3) Single-line AXTextField & empty/first-line AXTextArea fallbacks (Chrome Omnibox, QQ composer).
-        let role = stringAttribute(editableEl, kAXRoleAttribute as CFString)
-            ?? stringAttribute(focused, kAXRoleAttribute as CFString)
+        let role = resolved.role ?? attributeWithFallback(primary: editableEl, fallback: focused) {
+            stringAttribute($0, kAXRoleAttribute as CFString)
+        }
         if let range = selectedRange,
            role == "AXTextField" || role == "AXSearchField" || role == "AXComboBox" {
             let loc = max(0, range.location)
-            let text = stringAttribute(editableEl, kAXValueAttribute as CFString)
-                ?? stringAttribute(focused, kAXValueAttribute as CFString)
-            let font = fontAttribute(editableEl, at: loc) ?? fontAttribute(focused, at: loc)
-            let frame = (frameAttribute(editableEl) ?? frameAttribute(focused)).map(mapWebRect)
+            let text = attributeWithFallback(primary: editableEl, fallback: focused) { stringAttribute($0, kAXValueAttribute as CFString) }
+            let font = attributeWithFallback(primary: editableEl, fallback: focused) { fontAttribute($0, at: loc) }
+            let frame = attributeWithFallback(primary: editableEl, fallback: focused, read: frameAttribute).map(mapWebRect)
             if let anchor = estimatedSingleLineFieldCaret(
                 text: text,
                 caretUTF16Location: loc,
@@ -998,17 +893,18 @@ enum CaretLocator {
                 return anchor
             }
         } else if role == "AXTextArea" {
-            let rawText = stringAttribute(editableEl, kAXValueAttribute as CFString)
-                ?? stringAttribute(focused, kAXValueAttribute as CFString)
-                ?? ""
-            let placeholder = stringAttribute(editableEl, kAXPlaceholderValueAttribute as CFString)
-                ?? stringAttribute(focused, kAXPlaceholderValueAttribute as CFString)
+            let rawText = attributeWithFallback(primary: editableEl, fallback: focused) {
+                stringAttribute($0, kAXValueAttribute as CFString)
+            } ?? ""
+            let placeholder = attributeWithFallback(primary: editableEl, fallback: focused) {
+                stringAttribute($0, kAXPlaceholderValueAttribute as CFString)
+            }
             let ignorable = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{200B}\u{FEFF}"))
             let isPlaceholderOrEmpty = (placeholder != nil && rawText == placeholder)
                 || rawText.trimmingCharacters(in: ignorable).isEmpty
             let loc = isPlaceholderOrEmpty ? 0 : max(0, selectedRange?.location ?? 0)
             if isPlaceholderOrEmpty || (selectedRange != nil && loc <= 64) {
-                let frame = (frameAttribute(editableEl) ?? frameAttribute(focused)).map(mapWebRect)
+                let frame = attributeWithFallback(primary: editableEl, fallback: focused, read: frameAttribute).map(mapWebRect)
                 if let anchor = estimatedFirstLineTextAreaCaret(
                     text: isPlaceholderOrEmpty ? nil : rawText,
                     caretUTF16Location: loc,
@@ -1024,6 +920,47 @@ enum CaretLocator {
         return nil
     }
 
+    private static func attributeWithFallback<T>(
+        primary: AXUIElement,
+        fallback: AXUIElement,
+        read: (AXUIElement) -> T?
+    ) -> T? {
+        if let value = read(primary) { return value }
+        guard !CFEqual(primary, fallback) else { return nil }
+        return read(fallback)
+    }
+
+    private static func markerStepCaret(
+        target: AXUIElement,
+        startMarker: CFTypeRef,
+        forward: Bool,
+        edge: CaretHorizontalEdge,
+        primaryScreenHeight: CGFloat,
+        screenFrames: [NSRect],
+        mapWebRect: (CGRect) -> CGRect
+    ) -> CaretAnchor? {
+        let attr = (forward ? "AXNextTextMarkerForTextMarker" : "AXPreviousTextMarkerForTextMarker") as CFString
+        var cursor: CFTypeRef? = parameterizedAttribute(target, attr, startMarker)
+        for _ in 0..<2 {
+            guard let stepMarker = cursor else { break }
+            let range = forward
+                ? makeMarkerRange(from: startMarker, to: stepMarker, on: target)
+                : makeMarkerRange(from: stepMarker, to: startMarker, on: target)
+            if let range,
+               let rect = boundsForTextMarkerRange(target, range),
+               let anchor = validatedCaret(
+                   fromAXRect: mapWebRect(rect),
+                   primaryScreenHeight: primaryScreenHeight,
+                   screenFrames: screenFrames,
+                   edge: edge
+               ) {
+                return anchor
+            }
+            cursor = parameterizedAttribute(target, attr, stepMarker)
+        }
+        return nil
+    }
+
     private static func resolveRangeBasedCaret(
         focused: AXUIElement,
         editableEl: AXUIElement,
@@ -1035,37 +972,31 @@ enum CaretLocator {
         let loc = max(0, range.location)
         let zeroRect = boundsForRange(focused, CFRange(location: loc, length: 0))
 
-        if loc > 0,
-           let prevRect = boundsForRange(focused, CFRange(location: loc - 1, length: 1)),
-           prevRect.width > 0,
-           prevRect.width <= 200,
-           prevRect.height >= 4,
-           zeroRect == nil || zeroRect!.height < 4 || abs(prevRect.maxX - zeroRect!.minX) <= 6,
-           let anchor = validatedCaret(
-               fromAXRect: mapWebRect(prevRect),
-               primaryScreenHeight: primaryScreenHeight,
-               screenFrames: screenFrames,
-               edge: .trailing
-           ) {
-            return anchor
+        func neighborAnchor(at charLoc: Int, edge: CaretHorizontalEdge, adjacentZeroX: (CGRect) -> CGFloat) -> CaretAnchor? {
+            guard let charRect = boundsForRange(focused, CFRange(location: charLoc, length: 1)),
+                  charRect.width > 0,
+                  charRect.width <= 200,
+                  charRect.height >= 4,
+                  zeroRect == nil || zeroRect!.height < 4 || abs(adjacentZeroX(charRect) - zeroRect!.minX) <= 6 else {
+                return nil
+            }
+            return validatedCaret(
+                fromAXRect: mapWebRect(charRect),
+                primaryScreenHeight: primaryScreenHeight,
+                screenFrames: screenFrames,
+                edge: edge
+            )
         }
 
-        if let nextRect = boundsForRange(focused, CFRange(location: loc, length: 1)),
-           nextRect.width > 0,
-           nextRect.width <= 200,
-           nextRect.height >= 4,
-           zeroRect == nil || zeroRect!.height < 4 || abs(nextRect.minX - zeroRect!.minX) <= 6,
-           let anchor = validatedCaret(
-               fromAXRect: mapWebRect(nextRect),
-               primaryScreenHeight: primaryScreenHeight,
-               screenFrames: screenFrames,
-               edge: .leading
-           ) {
+        if loc > 0, let anchor = neighborAnchor(at: loc - 1, edge: .trailing, adjacentZeroX: \.maxX) {
+            return anchor
+        }
+        if let anchor = neighborAnchor(at: loc, edge: .leading, adjacentZeroX: \.minX) {
             return anchor
         }
 
         if let zRect = zeroRect, zRect.height >= 4 {
-            let elementFrame = frameAttribute(focused) ?? frameAttribute(editableEl)
+            let elementFrame = attributeWithFallback(primary: focused, fallback: editableEl, read: frameAttribute)
             var probeZeroRect: CGRect?
             var probeCharRect: CGRect?
             let probeLocations = [loc >= 2 ? loc - 2 : nil, 0].compactMap { $0 }
@@ -1093,8 +1024,7 @@ enum CaretLocator {
             if let anchor = validatedCaret(
                 fromAXRect: mapWebRect(calibrated),
                 primaryScreenHeight: primaryScreenHeight,
-                screenFrames: screenFrames,
-                edge: .center
+                screenFrames: screenFrames
             ) {
                 return anchor
             }
@@ -1105,11 +1035,16 @@ enum CaretLocator {
     private static func isElementDirectlyEditable(
         _ element: AXUIElement,
         hasRangeOrMarker: Bool
-    ) -> (editable: Bool, isSecure: Bool) {
+    ) -> (editable: Bool, isSecure: Bool, role: String?) {
         let role = stringAttribute(element, kAXRoleAttribute as CFString)
         let subrole = stringAttribute(element, kAXSubroleAttribute as CFString)
         if role == "AXSecureTextField" || subrole == "AXSecureTextField" {
-            return (false, true)
+            return (false, true, role)
+        }
+        guard hasRangeOrMarker,
+              let role,
+              editableRoles.contains(role) || webEditableCandidateRoles.contains(role) else {
+            return (false, false, role)
         }
         let enabled = boolAttribute(element, kAXEnabledAttribute as CFString)
         let editable = boolAttribute(element, "AXEditable" as CFString)
@@ -1125,7 +1060,7 @@ enum CaretLocator {
             selectedTextSettable: selectedTextSettable,
             hasTextMarkerRange: hasRangeOrMarker
         )
-        return (ok, false)
+        return (ok, false, role)
     }
 
     private static func resolveEditableElement(
@@ -1133,10 +1068,12 @@ enum CaretLocator {
         markerTarget: AXUIElement?,
         selectedMarkerRange: CFTypeRef?,
         hasRangeOrMarker: Bool
-    ) -> AXUIElement? {
+    ) -> (element: AXUIElement, role: String?, startMarker: CFTypeRef?, owner: AXUIElement?, walkedUpFromOwner: Bool)? {
         let direct = isElementDirectlyEditable(focused, hasRangeOrMarker: hasRangeOrMarker)
         if direct.isSecure { return nil }
-        if direct.editable { return focused }
+        if direct.editable {
+            return (focused, direct.role, nil, nil, false)
+        }
 
         // On Chromium/Firefox/Feishu, focus may sit on AXWebArea while the caret's marker
         // belongs to an editable child node (AXTextField / AXTextArea / AXGroup).
@@ -1147,37 +1084,42 @@ enum CaretLocator {
             return nil
         }
 
-        var current: AXUIElement? = (ownerRef as! AXUIElement)
-        var firstEditable: AXUIElement?
+        let owner = ownerRef as! AXUIElement
+        var current: AXUIElement? = owner
+        var firstEditable: (element: AXUIElement, role: String?)?
         for _ in 0..<4 {
             guard let el = current else { break }
             let check = isElementDirectlyEditable(el, hasRangeOrMarker: true)
             if check.isSecure { return nil }
             if check.editable {
                 if firstEditable == nil {
-                    firstEditable = el
+                    firstEditable = (el, check.role)
                 }
-                let role = stringAttribute(el, kAXRoleAttribute as CFString)
-                if role != "AXStaticText" && role != "AXGroup" {
-                    return el
+                if check.role != "AXStaticText" && check.role != "AXGroup" {
+                    return (el, check.role, start, owner, true)
                 }
             }
-            let role = stringAttribute(el, kAXRoleAttribute as CFString)
-            if role == "AXWebArea" || role == "AXWindow" { break }
+            if check.role == "AXWebArea" || check.role == "AXWindow" { break }
             current = parentElement(of: el)
         }
-        return firstEditable
+        guard let firstEditable else { return nil }
+        return (firstEditable.element, firstEditable.role, start, owner, true)
     }
 
     private static func isMarkerOwnerValid(
         startMarker: CFTypeRef,
+        preResolvedOwner: AXUIElement?,
         on target: AXUIElement,
         editableEl: AXUIElement
     ) -> Bool {
-        guard let ownerRef = parameterizedAttribute(target, "AXUIElementForTextMarker" as CFString, startMarker) else {
+        let owner: AXUIElement
+        if let preResolvedOwner {
+            owner = preResolvedOwner
+        } else if let ownerRef = parameterizedAttribute(target, "AXUIElementForTextMarker" as CFString, startMarker) {
+            owner = ownerRef as! AXUIElement
+        } else {
             return true
         }
-        let owner = ownerRef as! AXUIElement
         var current: AXUIElement? = owner
         for _ in 0..<6 {
             guard let el = current else { break }
@@ -1242,10 +1184,7 @@ enum CaretLocator {
     }
 
     private static func parentElement(of element: AXUIElement) -> AXUIElement? {
-        guard let parentRef = attributeValue(element, kAXParentAttribute as CFString) else {
-            return nil
-        }
-        return (parentRef as! AXUIElement)
+        attributeValue(element, kAXParentAttribute as CFString).map { $0 as! AXUIElement }
     }
 
     private static func attributeValue(_ element: AXUIElement, _ attribute: CFString) -> CFTypeRef? {
@@ -1260,18 +1199,6 @@ enum CaretLocator {
         return status == .success && settable.boolValue
     }
 
-    private static func frameAttribute(_ element: AXUIElement) -> CGRect? {
-        guard let axBounds = attributeValue(element, "AXFrame" as CFString),
-              CFGetTypeID(axBounds) == AXValueGetTypeID() else {
-            return nil
-        }
-        var rect = CGRect.zero
-        if AXValueGetValue(axBounds as! AXValue, .cgRect, &rect) {
-            return rect
-        }
-        return nil
-    }
-
     private static func parameterizedAttribute(
         _ element: AXUIElement,
         _ attribute: CFString,
@@ -1284,18 +1211,32 @@ enum CaretLocator {
         return result
     }
 
+    private static func unpackAXRect(_ value: CFTypeRef?) -> CGRect? {
+        guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var rect = CGRect.zero
+        return AXValueGetValue(value as! AXValue, .cgRect, &rect) ? rect : nil
+    }
+
+    private static func unpackAXRange(_ value: CFTypeRef?) -> CFRange? {
+        guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        return AXValueGetValue(value as! AXValue, .cfRange, &range) ? range : nil
+    }
+
+    private static func axValue(for range: CFRange) -> AXValue? {
+        var mutable = CFRange(location: max(0, range.location), length: max(0, range.length))
+        return AXValueCreate(.cfRange, &mutable)
+    }
+
+    private static func frameAttribute(_ element: AXUIElement) -> CGRect? {
+        unpackAXRect(attributeValue(element, "AXFrame" as CFString))
+    }
+
     private static func startMarker(of markerRangeRef: CFTypeRef, on element: AXUIElement) -> CFTypeRef? {
         if CFGetTypeID(markerRangeRef) == AXTextMarkerRangeGetTypeID() {
             return AXTextMarkerRangeCopyStartMarker(markerRangeRef as! AXTextMarkerRange)
         }
         return parameterizedAttribute(element, "AXStartTextMarkerForTextMarkerRange" as CFString, markerRangeRef)
-    }
-
-    private static func endMarker(of markerRangeRef: CFTypeRef, on element: AXUIElement) -> CFTypeRef? {
-        if CFGetTypeID(markerRangeRef) == AXTextMarkerRangeGetTypeID() {
-            return AXTextMarkerRangeCopyEndMarker(markerRangeRef as! AXTextMarkerRange)
-        }
-        return parameterizedAttribute(element, "AXEndTextMarkerForTextMarkerRange" as CFString, markerRangeRef)
     }
 
     private static func makeMarkerRange(from start: CFTypeRef, to end: CFTypeRef, on element: AXUIElement) -> CFTypeRef? {
@@ -1311,8 +1252,7 @@ enum CaretLocator {
     }
 
     private static func fontAttribute(_ element: AXUIElement, at location: Int) -> NSFont? {
-        var mutableRange = CFRange(location: max(0, location), length: 1)
-        guard let rangeValue = AXValueCreate(.cfRange, &mutableRange),
+        guard let rangeValue = axValue(for: CFRange(location: location, length: 1)),
               let attrRef = parameterizedAttribute(element, kAXAttributedStringForRangeParameterizedAttribute as CFString, rangeValue),
               let attrString = attrRef as? NSAttributedString,
               attrString.length > 0 else {
@@ -1322,81 +1262,33 @@ enum CaretLocator {
     }
 
     private static func boundsForTextMarkerRange(_ element: AXUIElement, _ markerRange: CFTypeRef) -> CGRect? {
-        guard let axBounds = parameterizedAttribute(element, "AXBoundsForTextMarkerRange" as CFString, markerRange),
-              CFGetTypeID(axBounds) == AXValueGetTypeID() else {
-            return nil
-        }
-        var rect = CGRect.zero
-        if AXValueGetValue(axBounds as! AXValue, .cgRect, &rect) {
-            return rect
-        }
-        return nil
+        unpackAXRect(parameterizedAttribute(element, "AXBoundsForTextMarkerRange" as CFString, markerRange))
     }
 
     private static func focusedElement(for appElement: AXUIElement) -> AXUIElement? {
-        var value: CFTypeRef?
-        let status = AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &value)
-        if status == .success, let value {
+        if let value = attributeValue(appElement, kAXFocusedUIElementAttribute as CFString) {
             return (value as! AXUIElement)
         }
         let systemWide = AXUIElementCreateSystemWide()
-        var sysValue: CFTypeRef?
-        if AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &sysValue) == .success,
-           let sysValue {
-            return (sysValue as! AXUIElement)
-        }
-        return nil
+        return attributeValue(systemWide, kAXFocusedUIElementAttribute as CFString).map { $0 as! AXUIElement }
     }
 
     private static func stringAttribute(_ element: AXUIElement, _ attribute: CFString) -> String? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success else { return nil }
-        return value as? String
+        attributeValue(element, attribute) as? String
     }
 
     private static func boolAttribute(_ element: AXUIElement, _ attribute: CFString) -> Bool? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success else { return nil }
-        if let number = value as? NSNumber {
-            return number.boolValue
-        }
-        return nil
+        (attributeValue(element, attribute) as? NSNumber)?.boolValue
     }
 
     private static func rangeAttribute(_ element: AXUIElement, _ attribute: CFString) -> CFRange? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success,
-              let axValue = value,
-              CFGetTypeID(axValue) == AXValueGetTypeID() else {
-            return nil
-        }
-        var range = CFRange()
-        if AXValueGetValue(axValue as! AXValue, .cfRange, &range) {
-            return range
-        }
-        return nil
+        unpackAXRange(attributeValue(element, attribute))
     }
 
     private static func boundsForRange(_ element: AXUIElement, _ range: CFRange) -> CGRect? {
-        var mutableRange = range
-        guard let rangeValue = AXValueCreate(.cfRange, &mutableRange) else { return nil }
-        var boundsRef: CFTypeRef?
-        let status = AXUIElementCopyParameterizedAttributeValue(
-            element,
-            kAXBoundsForRangeParameterizedAttribute as CFString,
-            rangeValue,
-            &boundsRef
-        )
-        guard status == .success,
-              let axBounds = boundsRef,
-              CFGetTypeID(axBounds) == AXValueGetTypeID() else {
-            return nil
-        }
-        var rect = CGRect.zero
-        if AXValueGetValue(axBounds as! AXValue, .cgRect, &rect) {
-            return rect
-        }
-        return nil
+        var mutable = range
+        guard let rangeValue = AXValueCreate(.cfRange, &mutable) else { return nil }
+        return unpackAXRect(parameterizedAttribute(element, kAXBoundsForRangeParameterizedAttribute as CFString, rangeValue))
     }
 }
 

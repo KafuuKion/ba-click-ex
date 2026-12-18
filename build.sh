@@ -18,12 +18,26 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 # Keep in sync with AppInfo.fallbackVersion. Feature group +0.1; bugfix / in-version iteration +0.0.1.
-VERSION="${BA_CLICK_VERSION:-2.4.0}"
+VERSION="${BA_CLICK_VERSION:-2.5.0}"
 SIGN_IDENTITY="${BA_CLICK_SIGN_IDENTITY:-BA Click Mac Signing}"
 # macOS 14 is the floor: the primary render driver is a CADisplayLink
 # (the macOS 13 Timer fallback stays in the code but is no longer a target).
 DEPLOY_TARGET="14.0"
-FRAMEWORKS="-framework AppKit -framework Metal -framework MetalKit -framework MetalPerformanceShaders -framework CoreGraphics -framework QuartzCore -framework IOKit -framework ServiceManagement -framework ApplicationServices -framework Carbon"
+FRAMEWORKS="-framework AppKit -framework Metal -framework MetalKit -framework CoreGraphics -framework QuartzCore -framework IOKit -framework ServiceManagement -framework ApplicationServices -framework Carbon"
+
+copy_runtime_resources() {
+  local dest="$1"
+  mkdir -p "$dest"
+  cp \
+    Resources/AppIcon.icns \
+    Resources/bar_icon_22.png \
+    Resources/bar_icon_44.png \
+    Resources/circle.rgba \
+    Resources/ring.raw \
+    Resources/trail.rgba \
+    Resources/triangle.rgba \
+    "$dest/"
+}
 
 MODE="${1:-}"
 
@@ -63,8 +77,7 @@ EOF
 
 case "$MODE" in
   "")
-    mkdir -p .build/Resources
-    cp Resources/* .build/Resources/
+    copy_runtime_resources .build/Resources
     swiftc \
       -O \
       -module-cache-path .build/module-cache \
@@ -78,8 +91,8 @@ case "$MODE" in
   --app)
     APP=build/BaClickMac.app
     rm -rf "$APP"
-    mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-    cp Resources/* "$APP/Contents/Resources/"
+    mkdir -p "$APP/Contents/MacOS"
+    copy_runtime_resources "$APP/Contents/Resources"
     swiftc \
       -O \
       -module-cache-path .build/module-cache \
@@ -148,8 +161,8 @@ case "$MODE" in
     for SPEC in "arm64 arm64" "x64 x86_64"; do
       read -r ARCH TRIPLE <<< "$SPEC"
       APP="$RELEASE/$ARCH/BA Click.app"
-      mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-      cp Resources/* "$APP/Contents/Resources/"
+      mkdir -p "$APP/Contents/MacOS"
+      copy_runtime_resources "$APP/Contents/Resources"
       echo "⚙️  Building $ARCH ($TRIPLE-apple-macos$DEPLOY_TARGET)..."
       swiftc \
         -O \

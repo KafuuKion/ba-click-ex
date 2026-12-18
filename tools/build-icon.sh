@@ -1,7 +1,6 @@
 #!/bin/bash
 # Build the app icon from a modern Icon Composer .icon package
 # (macOS 26+ / Xcode 26 format: icon.json + Assets/*.svg) into:
-#   - Resources/icon.png     (1024x1024 master)
 #   - Resources/AppIcon.icns (all sizes, used by the .app bundle)
 #
 # Uses the ictool CLI bundled inside /Applications/Icon Composer.app.
@@ -32,8 +31,6 @@ trap 'rm -rf "$TMP"' EXIT
   --rendition Default \
   --width 512 --height 512 --scale 2
 
-cp "$TMP/icon-1024.png" Resources/icon.png
-
 mkdir -p "$TMP/AppIcon.iconset"
 python3 - "$TMP" <<'PY'
 from PIL import Image
@@ -56,4 +53,4 @@ PY
 
 iconutil -c icns "$TMP/AppIcon.iconset" -o Resources/AppIcon.icns
 
-echo "✅ Resources/icon.png (1024) + Resources/AppIcon.icns from $ICON"
+echo "✅ Resources/AppIcon.icns from $ICON"

@@ -6,6 +6,23 @@ All notable changes to **BA Click** — the native macOS (Swift + Metal) version
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-18
+
+### Added / 新增
+- **弧光不透明度与强度控制**：在「点击效果 → 点击弧光」与「打字特效 → 联动点击效果」分别新增弧光不透明度（`clickRingOpacity` / `typingRingOpacity`）与弧光能量/辉光强度（`clickRingIntensity` / `typingRingIntensity`）。
+- **随光标大小自适应字号**：在「打字特效」新增「随光标大小自适应字号」（`typingAutoFontSizeEnabled`）与自适应缩放比例滑块（`typingAutoFontSizeScale`，`1.00` 保持 14pt 文本约 17pt 光标下的 24pt 观感），未获取到光标高度时平滑回退手动字号。
+- **弹出数量与随机范围（`±n`）**：弹出字符数新增随机浮动（`typingBurstCountJitter`）；「同时弹出三角粒子」改名为「同时弹出粒子特效」，并为「粒子特效」与「打字特效」各自新增独立的粒子数量与 `±n` 随机浮动（`clickParticleCount` / `clickParticleCountJitter`、`typingParticleCount` / `typingParticleCountJitter`）。
+- **高速打字退避（`FastTypingBackoff`）**：当近 1 秒内的按键速率超过触发阈值（`typingFastBackoffSpeed`，键/秒）时，可独立将字符/粒子的 `±n` 随机采样分布向更小值倾斜，并独立降低字符、粒子、圆盘与弧光的不透明度，缓解快速连打视觉叠加。
+- **README 动图预览**：新增 [render-demos.swift](tools/render-demos.swift) 离屏 Metal 渲染管线，生成 3 组合成暗色虚拟界面的 `960×540` 30fps 动态 WebP 预览图嵌入 [README.md](README.md)。
+
+### Changed / 架构精简与优化
+- **全仓代码与构建审计**：移除 15 个废弃或冗余文件（`__deprecated/`、`docs/`、`PROJECT.md`、`build-app.sh`、`run.sh`、`Resources/icon.png`、`tools/svg2png.*`、`tools/update-homebrew-tap.sh` 等）；将 `DebugLog`、`ResourceLocator`、`InstanceActivation`、`TransparentMTKView` 并入主模块；移除未使用的 `MetalPerformanceShaders` 链接；`build.sh` 仅打包 7 个必需运行时资源；通过 `ColorConfiguration`、`@dynamicMemberLookup`、统一 `colorModeControls`、合并 `L10n.entries`、精简 `ParticleSystem`/`Renderer`/`Shaders`/`AppDelegate`/`TypingMonitor`/`ScreenshotMode` 共净精简约 2,900+ 行代码。
+
+### Fixed / 修复
+- 修复 `Renderer.applySettings` 原先在更新 `settings` 前对比 bloom 参数、导致面板调节即时判断失效的问题。
+- 修复 `clickDiskOpacity` / `typingDiskOpacity` 为 `0` 时仍进入 HDR bloom pass 残留淡光晕的问题，以及零不透明度弧光仍发射 bloom 的问题。
+- 修复全屏隐藏状态下开启 `showInFullscreen`、Spaces 切换 `recover()` 时序及单屏缩放 `updateOverlayGeometry()` 就地调整分支不可达等 3 处悬浮层显示状态边缘问题。
+
 ## [2.4.0] - 2026-12-18
 
 ### Added / 新增

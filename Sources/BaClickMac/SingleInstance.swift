@@ -67,3 +67,17 @@ enum SingleInstance {
         return true
     }
 }
+
+/// Cross-process request to open the settings panel from a second launch.
+enum InstanceActivation {
+    static let showSettingsNotification = Notification.Name("local.ba-click-mac.show-settings")
+
+    static func requestShowSettings() {
+        DistributedNotificationCenter.default().postNotificationName(
+            showSettingsNotification,
+            object: nil,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+    }
+}

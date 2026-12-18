@@ -74,25 +74,6 @@ enum ThemeSampler {
         }
         return active.last?.id
     }
-
-    /// Draw-size multiplier relative to `triangleScale`. Missing/disabled ids are 1
-    /// so in-flight shards fall back to the triangle size instead of vanishing.
-    static func sizeMultiplier(for id: String?, assets: [ThemeAsset]) -> Float {
-        guard let id, let asset = assets.first(where: { $0.id == id }), asset.enabled else {
-            return 1
-        }
-        return max(asset.sizePercent, 0) / 100
-    }
-
-    static func isUsable(_ id: String?, assets: [ThemeAsset]) -> Bool {
-        guard let id, let asset = assets.first(where: { $0.id == id }) else { return false }
-        return asset.enabled
-    }
-
-    static func rotationRadians(for id: String?, assets: [ThemeAsset]) -> Float {
-        guard let id, let asset = assets.first(where: { $0.id == id }) else { return 0 }
-        return asset.rotationDegrees * .pi / 180
-    }
 }
 
 enum ThemeLibrary {

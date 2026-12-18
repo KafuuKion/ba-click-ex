@@ -89,4 +89,23 @@ enum DisabledAppMatcher {
         }
         return false
     }
+
+    static func isAnyRunning(listed: [DisabledApp]) -> Bool {
+        guard !listed.isEmpty else { return false }
+        var listedPaths: [String] = []
+        for item in listed {
+            if !item.bundleIdentifier.isEmpty,
+               !NSRunningApplication.runningApplications(withBundleIdentifier: item.bundleIdentifier).isEmpty {
+                return true
+            }
+            if !item.path.isEmpty {
+                listedPaths.append(item.path)
+            }
+        }
+        guard !listedPaths.isEmpty else { return false }
+        return NSWorkspace.shared.runningApplications.contains { app in
+            guard let path = app.bundleURL?.path else { return false }
+            return listedPaths.contains(path)
+        }
+    }
 }

@@ -76,28 +76,18 @@ struct SettingsPanelView: View {
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 620, idealWidth: 700, minHeight: 460, idealHeight: 560)
         .onAppear {
-            axTrusted = TypingMonitor.isAccessibilityTrusted()
+            refreshAccessibilityStatus(notifyIfGranted: false)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            let trusted = TypingMonitor.isAccessibilityTrusted()
-            let becameTrusted = trusted && !axTrusted
-            axTrusted = trusted
-            if becameTrusted {
-                store.onTypingPermissionGranted?()
-            }
+            refreshAccessibilityStatus(notifyIfGranted: true)
         }
         .task(id: store.model.typingEffectEnabled && !axTrusted) {
             guard store.model.typingEffectEnabled && !axTrusted else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1.5))
                 guard !Task.isCancelled else { break }
-                let trusted = TypingMonitor.isAccessibilityTrusted()
-                if trusted != axTrusted {
-                    axTrusted = trusted
-                    if trusted {
-                        store.onTypingPermissionGranted?()
-                        break
-                    }
+                if refreshAccessibilityStatus(notifyIfGranted: true) {
+                    break
                 }
             }
         }
@@ -273,25 +263,14 @@ struct SettingsPanelView: View {
         }
 
         Section {
-            slider(
-                L10n.t("hueOffset"),
-                value: store.binding(\.globalHueOffset),
-                range: FXSettings.globalHueOffsetMin...FXSettings.globalHueOffsetMax,
-                decimals: 0
-            )
-            .help(L10n.t("globalColorOffsetHelp"))
-            slider(
-                L10n.t("saturationOffset"),
-                value: store.binding(\.globalSaturationOffset),
-                range: FXSettings.globalColorComponentOffsetMin...FXSettings.globalColorComponentOffsetMax
-            )
-            .help(L10n.t("globalColorOffsetHelp"))
-            slider(
-                L10n.t("valueOffset"),
+            hsvOffsetSliders(
+                hue: store.binding(\.globalHueOffset),
+                saturation: store.binding(\.globalSaturationOffset),
                 value: store.binding(\.globalValueOffset),
-                range: FXSettings.globalColorComponentOffsetMin...FXSettings.globalColorComponentOffsetMax
+                hueRange: FXSettings.globalHueOffsetMin...FXSettings.globalHueOffsetMax,
+                componentRange: FXSettings.globalColorComponentOffsetMin...FXSettings.globalColorComponentOffsetMax,
+                helpKey: "globalColorOffsetHelp"
             )
-            .help(L10n.t("globalColorOffsetHelp"))
         } header: {
             HStack {
                 Text(L10n.t("sectionGlobalColorOffset"))
@@ -378,38 +357,43 @@ struct SettingsPanelView: View {
                 range: FXSettings.diskLifetimeMin...FXSettings.diskLifetimeMax,
                 decimals: 0
             )
-            colorModePicker(title: L10n.t("diskColor"), mode: store.binding(\.diskColorMode))
-            colorModeExtras(
-                mode: store.model.diskColorMode,
-                startTitle: L10n.t("diskColor"),
-                endTitle: L10n.t("diskColorEnd"),
-                start: store.hexStringBinding(\.diskColor),
-                end: store.hexStringBinding(\.diskColorEnd),
+            colorModeControls(
+                modeTitleKey: "diskColor",
+                startTitleKey: "diskColor",
+                endTitleKey: "diskColorEnd",
+                mode: \.diskColorMode,
+                start: \.diskColor,
+                end: \.diskColorEnd,
                 palette: \.diskPalette,
-                defaultHex: store.model.diskColor,
-                hueSaturation: store.binding(\.diskHueSaturation),
-                hueValue: store.binding(\.diskHueValue)
+                hueSaturation: \.diskHueSaturation,
+                hueValue: \.diskHueValue
             )
         }
 
         Section(L10n.t("clickRingSection")) {
+            slider(L10n.t("clickRingOpacity"), value: store.binding(\.clickRingOpacity), range: 0...1.0)
+            slider(
+                L10n.t("clickRingIntensity"),
+                value: store.binding(\.clickRingIntensity),
+                range: FXSettings.ringIntensityMin...FXSettings.ringIntensityMax
+            )
+            .help(L10n.t("ringIntensityHelp"))
             slider(
                 L10n.t("partDuration"),
                 value: store.binding(\.ringLifetimeMs),
                 range: FXSettings.ringLifetimeMin...FXSettings.ringLifetimeMax,
                 decimals: 0
             )
-            colorModePicker(title: L10n.t("ringColor"), mode: store.binding(\.ringColorMode))
-            colorModeExtras(
-                mode: store.model.ringColorMode,
-                startTitle: L10n.t("ringColor"),
-                endTitle: L10n.t("ringColorEnd"),
-                start: store.hexStringBinding(\.ringColor),
-                end: store.hexStringBinding(\.ringColorEnd),
+            colorModeControls(
+                modeTitleKey: "ringColor",
+                startTitleKey: "ringColor",
+                endTitleKey: "ringColorEnd",
+                mode: \.ringColorMode,
+                start: \.ringColor,
+                end: \.ringColorEnd,
                 palette: \.ringPalette,
-                defaultHex: store.model.ringColor,
-                hueSaturation: store.binding(\.ringHueSaturation),
-                hueValue: store.binding(\.ringHueValue)
+                hueSaturation: \.ringHueSaturation,
+                hueValue: \.ringHueValue
             )
         }
     }
@@ -434,18 +418,17 @@ struct SettingsPanelView: View {
                 range: FXSettings.trailBrightnessMin...FXSettings.trailBrightnessMax
             )
             .help(L10n.t("trailBrightnessHelp"))
-            colorModePicker(title: L10n.t("trailColorMode"), mode: store.binding(\.trailColorMode))
-            colorModeExtras(
-                mode: store.model.trailColorMode,
-                startTitle: L10n.t("trailColor"),
-                endTitle: L10n.t("trailColorEnd"),
-                start: store.hexStringBinding(\.trailColor),
-                end: store.hexStringBinding(\.trailColorEnd),
+            colorModeControls(
+                modeTitleKey: "trailColorMode",
+                startTitleKey: "trailColor",
+                endTitleKey: "trailColorEnd",
+                mode: \.trailColorMode,
+                start: \.trailColor,
+                end: \.trailColorEnd,
                 palette: \.trailPalette,
-                defaultHex: store.model.trailColor,
-                hueSaturation: store.binding(\.trailHueSaturation),
-                hueValue: store.binding(\.trailHueValue),
-                hueStride: store.binding(\.trailHueStride)
+                hueSaturation: \.trailHueSaturation,
+                hueValue: \.trailHueValue,
+                hueStride: \.trailHueStride
             )
         }
 
@@ -469,18 +452,17 @@ struct SettingsPanelView: View {
                 range: FXSettings.bloomStrengthMin...FXSettings.bloomStrengthMax
             )
             .help(L10n.t("bloomStrengthHelp"))
-            colorModePicker(title: L10n.t("glowColorSection"), mode: store.binding(\.glowColorMode))
-            colorModeExtras(
-                mode: store.model.glowColorMode,
-                startTitle: L10n.t("glowColor"),
-                endTitle: L10n.t("glowColorEnd"),
-                start: store.hexStringBinding(\.glowColor),
-                end: store.hexStringBinding(\.glowColorEnd),
+            colorModeControls(
+                modeTitleKey: "glowColorSection",
+                startTitleKey: "glowColor",
+                endTitleKey: "glowColorEnd",
+                mode: \.glowColorMode,
+                start: \.glowColor,
+                end: \.glowColorEnd,
                 palette: \.glowPalette,
-                defaultHex: store.model.glowColor,
-                hueSaturation: store.binding(\.glowHueSaturation),
-                hueValue: store.binding(\.glowHueValue),
-                hueStride: store.binding(\.glowHueStride)
+                hueSaturation: \.glowHueSaturation,
+                hueValue: \.glowHueValue,
+                hueStride: \.glowHueStride
             )
         }
         .help(L10n.t("glowColorHelp"))
@@ -494,6 +476,25 @@ struct SettingsPanelView: View {
                 isOn: store.binding(\.shardsOnlyWhenHolding),
                 help: L10n.t("shardsOnlyWhenHoldingHelp")
             )
+            slider(
+                L10n.t("clickParticleCount"),
+                value: intSliderBinding(
+                    \.clickParticleCount,
+                    range: FXSettings.clickParticleCountMin...FXSettings.clickParticleCountMax
+                ),
+                range: Float(FXSettings.clickParticleCountMin)...Float(FXSettings.clickParticleCountMax),
+                decimals: 0
+            )
+            slider(
+                L10n.t("clickParticleCountJitter"),
+                value: intSliderBinding(
+                    \.clickParticleCountJitter,
+                    range: 0...FXSettings.particleCountJitterMax
+                ),
+                range: 0...Float(FXSettings.particleCountJitterMax),
+                decimals: 0
+            )
+            .help(L10n.t("countJitterHelp"))
             slider(L10n.t("triangleScale"), value: store.binding(\.triangleScale), range: FXSettings.triangleScaleMin...FXSettings.triangleScaleMax)
             slider(L10n.t("triangleOpacity"), value: store.binding(\.triangleOpacity), range: 0...1.0, decimals: 2)
             slider(
@@ -511,52 +512,32 @@ struct SettingsPanelView: View {
         }
 
         Section(L10n.t("sectionParticlesFlicker")) {
-            switchRow(
-                L10n.t("shardFlicker"),
-                isOn: store.binding(\.shardFlickerEnabled),
-                help: L10n.t("shardFlickerHelp")
+            flickerControls(
+                toggleKey: "shardFlicker",
+                toggleHelpKey: "shardFlickerHelp",
+                durationKey: "shardFlickerDuration",
+                durationHelpKey: "shardFlickerDurationHelp",
+                frequencyKey: "shardFlickerFrequency",
+                frequencyHelpKey: "shardFlickerFrequencyHelp",
+                enabled: \.shardFlickerEnabled,
+                duration: \.shardFlickerDuration,
+                frequency: \.shardFlickerFrequency
             )
-            if store.model.shardFlickerEnabled {
-                slider(
-                    L10n.t("shardFlickerDuration"),
-                    value: store.binding(\.shardFlickerDuration),
-                    range: EffectColoring.flickerDurationMin...EffectColoring.flickerDurationMax
-                )
-                .help(L10n.t("shardFlickerDurationHelp"))
-                slider(
-                    L10n.t("shardFlickerFrequency"),
-                    value: store.binding(\.shardFlickerFrequency),
-                    range: EffectColoring.flickerFrequencyMin...EffectColoring.flickerFrequencyMax,
-                    decimals: 0
-                )
-                .help(L10n.t("shardFlickerFrequencyHelp"))
-            }
         }
 
         Section(L10n.t("sectionParticlesColor")) {
-            Picker(L10n.t("particleColorMode"), selection: store.binding(\.particleColorMode)) {
-                Text(L10n.t("colorModeOriginal")).tag(ParticleColorMode.original.rawValue)
-                Text(L10n.t("colorModeSolid")).tag(ParticleColorMode.single.rawValue)
-                Text(L10n.t("colorModeGradient")).tag(ParticleColorMode.gradient.rawValue)
-                Text(L10n.t("colorModeRandom")).tag(ParticleColorMode.random.rawValue)
-                Text(L10n.t("colorModeRandomHue")).tag(ParticleColorMode.randomHue.rawValue)
-            }
-            if store.model.particleColorMode == ParticleColorMode.single.rawValue
-                || store.model.particleColorMode == ParticleColorMode.gradient.rawValue {
-                HexColorRow(title: L10n.t("particleColor"), hex: store.hexStringBinding(\.particleColor))
-            }
-            if store.model.particleColorMode == ParticleColorMode.gradient.rawValue {
-                HexColorRow(title: L10n.t("particleColorEnd"), hex: store.hexStringBinding(\.particleColorEnd))
-            }
-            if EffectColoring.isRandomMode(store.model.particleColorMode) {
-                randomPaletteEditor(palette: \.particlePalette, defaultHex: store.model.particleColor)
-            }
-            if EffectColoring.isRandomHueMode(store.model.particleColorMode) {
-                hueSliders(
-                    saturation: store.binding(\.particleHueSaturation),
-                    value: store.binding(\.particleHueValue)
-                )
-            }
+            colorModeControls(
+                modeTitleKey: "particleColorMode",
+                startTitleKey: "particleColor",
+                endTitleKey: "particleColorEnd",
+                mode: \.particleColorMode,
+                start: \.particleColor,
+                end: \.particleColorEnd,
+                palette: \.particlePalette,
+                hueSaturation: \.particleHueSaturation,
+                hueValue: \.particleHueValue,
+                solidRawValue: ParticleColorMode.single.rawValue
+            )
         }
     }
 
@@ -580,10 +561,7 @@ struct SettingsPanelView: View {
                     if !axTrusted {
                         Button(L10n.t("typingRequestPermission")) {
                             TypingMonitor.requestAccessibilityPermission()
-                            axTrusted = TypingMonitor.isAccessibilityTrusted()
-                            if axTrusted {
-                                store.onTypingPermissionGranted?()
-                            } else {
+                            if !refreshAccessibilityStatus(notifyIfGranted: true) {
                                 TypingMonitor.openAccessibilitySettings()
                             }
                         }
@@ -643,6 +621,27 @@ struct SettingsPanelView: View {
                     Text(L10n.t("typingPopModeSingle")).tag(TypingPopMode.single.rawValue)
                 }
                 switchRow(L10n.t("typingParticlesEnabled"), isOn: store.binding(\.typingParticlesEnabled))
+                if store.model.typingParticlesEnabled {
+                    slider(
+                        L10n.t("typingParticleCount"),
+                        value: intSliderBinding(
+                            \.typingParticleCount,
+                            range: FXSettings.typingParticleCountMin...FXSettings.typingParticleCountMax
+                        ),
+                        range: Float(FXSettings.typingParticleCountMin)...Float(FXSettings.typingParticleCountMax),
+                        decimals: 0
+                    )
+                    slider(
+                        L10n.t("typingParticleCountJitter"),
+                        value: intSliderBinding(
+                            \.typingParticleCountJitter,
+                            range: 0...FXSettings.particleCountJitterMax
+                        ),
+                        range: 0...Float(FXSettings.particleCountJitterMax),
+                        decimals: 0
+                    )
+                    .help(L10n.t("countJitterHelp"))
+                }
                 Picker(L10n.t("typingFont"), selection: store.binding(\.typingFontName)) {
                     Text(L10n.t("typingFontSystem")).tag(TypingFontPreset.system.rawValue)
                     Text(L10n.t("typingFontMonospaced")).tag(TypingFontPreset.monospaced.rawValue)
@@ -659,12 +658,26 @@ struct SettingsPanelView: View {
                     Text(L10n.t("typingFontStyleItalic")).tag(TypingFontStyle.italic.rawValue)
                     Text(L10n.t("typingFontStyleBoldItalic")).tag(TypingFontStyle.boldItalic.rawValue)
                 }
-                slider(
-                    L10n.t("typingFontSize"),
-                    value: store.binding(\.typingFontSize),
-                    range: FXSettings.typingFontSizeMin...FXSettings.typingFontSizeMax,
-                    decimals: 0
+                switchRow(
+                    L10n.t("typingAutoFontSize"),
+                    isOn: store.binding(\.typingAutoFontSizeEnabled),
+                    help: L10n.t("typingAutoFontSizeHelp")
                 )
+                if store.model.typingAutoFontSizeEnabled {
+                    slider(
+                        L10n.t("typingAutoFontSizeScale"),
+                        value: store.binding(\.typingAutoFontSizeScale),
+                        range: FXSettings.typingAutoFontSizeScaleMin...FXSettings.typingAutoFontSizeScaleMax
+                    )
+                    .help(L10n.t("typingAutoFontSizeScaleHelp"))
+                } else {
+                    slider(
+                        L10n.t("typingFontSize"),
+                        value: store.binding(\.typingFontSize),
+                        range: FXSettings.typingFontSizeMin...FXSettings.typingFontSizeMax,
+                        decimals: 0
+                    )
+                }
                 slider(
                     L10n.t("typingOpacity"),
                     value: store.binding(\.typingOpacity),
@@ -687,6 +700,16 @@ struct SettingsPanelView: View {
                         decimals: 0
                     )
                     slider(
+                        L10n.t("typingBurstCountJitter"),
+                        value: intSliderBinding(
+                            \.typingBurstCountJitter,
+                            range: 0...FXSettings.typingBurstCountJitterMax
+                        ),
+                        range: 0...Float(FXSettings.typingBurstCountJitterMax),
+                        decimals: 0
+                    )
+                    .help(L10n.t("countJitterHelp"))
+                    slider(
                         L10n.t("typingSpreadScale"),
                         value: store.binding(\.typingSpreadScale),
                         range: FXSettings.clickShardSpreadScaleMin...FXSettings.clickShardSpreadScaleMax
@@ -705,31 +728,24 @@ struct SettingsPanelView: View {
                     range: FXSettings.typingCaretOffsetYMin...FXSettings.typingCaretOffsetYMax
                 )
                 .help(L10n.t("typingCaretOffsetYHelp"))
-                switchRow(L10n.t("typingFlicker"), isOn: store.binding(\.typingFlickerEnabled))
-                if store.model.typingFlickerEnabled {
-                    slider(
-                        L10n.t("typingFlickerDuration"),
-                        value: store.binding(\.typingFlickerDuration),
-                        range: EffectColoring.flickerDurationMin...EffectColoring.flickerDurationMax
-                    )
-                    slider(
-                        L10n.t("typingFlickerFrequency"),
-                        value: store.binding(\.typingFlickerFrequency),
-                        range: EffectColoring.flickerFrequencyMin...EffectColoring.flickerFrequencyMax,
-                        decimals: 0
-                    )
-                }
-                colorModePicker(title: L10n.t("typingColorMode"), mode: store.binding(\.typingColorMode))
-                colorModeExtras(
-                    mode: store.model.typingColorMode,
-                    startTitle: L10n.t("typingColor"),
-                    endTitle: L10n.t("typingColorEnd"),
-                    start: store.hexStringBinding(\.typingColor),
-                    end: store.hexStringBinding(\.typingColorEnd),
+                flickerControls(
+                    toggleKey: "typingFlicker",
+                    durationKey: "typingFlickerDuration",
+                    frequencyKey: "typingFlickerFrequency",
+                    enabled: \.typingFlickerEnabled,
+                    duration: \.typingFlickerDuration,
+                    frequency: \.typingFlickerFrequency
+                )
+                colorModeControls(
+                    modeTitleKey: "typingColorMode",
+                    startTitleKey: "typingColor",
+                    endTitleKey: "typingColorEnd",
+                    mode: \.typingColorMode,
+                    start: \.typingColor,
+                    end: \.typingColorEnd,
                     palette: \.typingPalette,
-                    defaultHex: store.model.typingColor,
-                    hueSaturation: store.binding(\.typingHueSaturation),
-                    hueValue: store.binding(\.typingHueValue)
+                    hueSaturation: \.typingHueSaturation,
+                    hueValue: \.typingHueValue
                 )
             }
 
@@ -752,17 +768,16 @@ struct SettingsPanelView: View {
                         range: FXSettings.diskLifetimeMin...FXSettings.diskLifetimeMax,
                         decimals: 0
                     )
-                    colorModePicker(title: L10n.t("typingDiskColorMode"), mode: store.binding(\.typingDiskColorMode))
-                    colorModeExtras(
-                        mode: store.model.typingDiskColorMode,
-                        startTitle: L10n.t("typingDiskColor"),
-                        endTitle: L10n.t("typingDiskColorEnd"),
-                        start: store.hexStringBinding(\.typingDiskColor),
-                        end: store.hexStringBinding(\.typingDiskColorEnd),
+                    colorModeControls(
+                        modeTitleKey: "typingDiskColorMode",
+                        startTitleKey: "typingDiskColor",
+                        endTitleKey: "typingDiskColorEnd",
+                        mode: \.typingDiskColorMode,
+                        start: \.typingDiskColor,
+                        end: \.typingDiskColorEnd,
                         palette: \.typingDiskPalette,
-                        defaultHex: store.model.typingDiskColor,
-                        hueSaturation: store.binding(\.typingDiskHueSaturation),
-                        hueValue: store.binding(\.typingDiskHueValue)
+                        hueSaturation: \.typingDiskHueSaturation,
+                        hueValue: \.typingDiskHueValue
                     )
                 }
                 switchRow(L10n.t("typingRingEnabled"), isOn: store.binding(\.typingRingEnabled))
@@ -773,23 +788,86 @@ struct SettingsPanelView: View {
                         range: FXSettings.clickScaleMin...FXSettings.clickScaleMax
                     )
                     slider(
+                        L10n.t("typingRingOpacity"),
+                        value: store.binding(\.typingRingOpacity),
+                        range: 0...1.0
+                    )
+                    slider(
+                        L10n.t("typingRingIntensity"),
+                        value: store.binding(\.typingRingIntensity),
+                        range: FXSettings.ringIntensityMin...FXSettings.ringIntensityMax
+                    )
+                    .help(L10n.t("ringIntensityHelp"))
+                    slider(
                         L10n.t("typingRingDuration"),
                         value: store.binding(\.typingRingLifetimeMs),
                         range: FXSettings.ringLifetimeMin...FXSettings.ringLifetimeMax,
                         decimals: 0
                     )
-                    colorModePicker(title: L10n.t("typingRingColorMode"), mode: store.binding(\.typingRingColorMode))
-                    colorModeExtras(
-                        mode: store.model.typingRingColorMode,
-                        startTitle: L10n.t("typingRingColor"),
-                        endTitle: L10n.t("typingRingColorEnd"),
-                        start: store.hexStringBinding(\.typingRingColor),
-                        end: store.hexStringBinding(\.typingRingColorEnd),
+                    colorModeControls(
+                        modeTitleKey: "typingRingColorMode",
+                        startTitleKey: "typingRingColor",
+                        endTitleKey: "typingRingColorEnd",
+                        mode: \.typingRingColorMode,
+                        start: \.typingRingColor,
+                        end: \.typingRingColorEnd,
                         palette: \.typingRingPalette,
-                        defaultHex: store.model.typingRingColor,
-                        hueSaturation: store.binding(\.typingRingHueSaturation),
-                        hueValue: store.binding(\.typingRingHueValue)
+                        hueSaturation: \.typingRingHueSaturation,
+                        hueValue: \.typingRingHueValue
                     )
+                }
+            }
+
+            Section(L10n.t("sectionTypingBackoff")) {
+                switchRow(
+                    L10n.t("typingFastBackoffEnabled"),
+                    isOn: store.binding(\.typingFastBackoffEnabled),
+                    help: L10n.t("typingFastBackoffEnabledHelp")
+                )
+                if store.model.typingFastBackoffEnabled {
+                    slider(
+                        L10n.t("typingFastBackoffSpeed"),
+                        value: store.binding(\.typingFastBackoffSpeed),
+                        range: FXSettings.typingFastBackoffSpeedMin...FXSettings.typingFastBackoffSpeedMax,
+                        decimals: 1
+                    )
+                    .help(L10n.t("typingFastBackoffSpeedHelp"))
+                    slider(
+                        L10n.t("typingBackoffGlyphCountBias"),
+                        value: store.binding(\.typingBackoffGlyphCountBias),
+                        range: 0...1.0
+                    )
+                    .help(L10n.t("typingBackoffCountBiasHelp"))
+                    slider(
+                        L10n.t("typingBackoffParticleCountBias"),
+                        value: store.binding(\.typingBackoffParticleCountBias),
+                        range: 0...1.0
+                    )
+                    .help(L10n.t("typingBackoffCountBiasHelp"))
+                    slider(
+                        L10n.t("typingBackoffGlyphOpacityDrop"),
+                        value: store.binding(\.typingBackoffGlyphOpacityDrop),
+                        range: 0...1.0
+                    )
+                    .help(L10n.t("typingBackoffOpacityDropHelp"))
+                    slider(
+                        L10n.t("typingBackoffParticleOpacityDrop"),
+                        value: store.binding(\.typingBackoffParticleOpacityDrop),
+                        range: 0...1.0
+                    )
+                    .help(L10n.t("typingBackoffOpacityDropHelp"))
+                    slider(
+                        L10n.t("typingBackoffDiskOpacityDrop"),
+                        value: store.binding(\.typingBackoffDiskOpacityDrop),
+                        range: 0...1.0
+                    )
+                    .help(L10n.t("typingBackoffOpacityDropHelp"))
+                    slider(
+                        L10n.t("typingBackoffRingOpacityDrop"),
+                        value: store.binding(\.typingBackoffRingOpacityDrop),
+                        range: 0...1.0
+                    )
+                    .help(L10n.t("typingBackoffOpacityDropHelp"))
                 }
             }
         }
@@ -918,6 +996,17 @@ struct SettingsPanelView: View {
         SliderWithNumber(title: title, value: value, range: range, decimals: decimals)
     }
 
+    @discardableResult
+    private func refreshAccessibilityStatus(notifyIfGranted: Bool) -> Bool {
+        let trusted = TypingMonitor.isAccessibilityTrusted()
+        let becameTrusted = trusted && !axTrusted
+        axTrusted = trusted
+        if notifyIfGranted && becameTrusted {
+            store.onTypingPermissionGranted?()
+        }
+        return trusted
+    }
+
     @ViewBuilder
     private func buttonColorBlock(
         actionTitle: String,
@@ -929,58 +1018,27 @@ struct SettingsPanelView: View {
             Text(L10n.t("clickButtonChangeColor")).tag(ClickButtonAction.customColor.rawValue)
         }
         if cfg.isCustomColor {
-            Picker(L10n.t("clickColorMode"), selection: store.binding(config.appending(path: \.colorMode))) {
-                Text(L10n.t("colorModeOriginal")).tag(ClickOverrideColorMode.original.rawValue)
-                Text(L10n.t("colorModeSolid")).tag(ClickOverrideColorMode.solid.rawValue)
-                Text(L10n.t("colorModeGradient")).tag(ClickOverrideColorMode.gradient.rawValue)
-                Text(L10n.t("colorModeRandom")).tag(ClickOverrideColorMode.random.rawValue)
-                Text(L10n.t("colorModeRandomHue")).tag(ClickOverrideColorMode.randomHue.rawValue)
-                Text(L10n.t("colorModeOffset")).tag(ClickOverrideColorMode.offset.rawValue)
-            }
-            if cfg.resolvedMode == .solid || cfg.resolvedMode == .gradient {
-                HexColorRow(
-                    title: L10n.t("clickColor"),
-                    hex: store.hexStringBinding(config.appending(path: \.color))
-                )
-            }
-            if cfg.resolvedMode == .gradient {
-                HexColorRow(
-                    title: L10n.t("clickColorEnd"),
-                    hex: store.hexStringBinding(config.appending(path: \.colorEnd))
-                )
-            }
-            if cfg.resolvedMode == .random {
-                randomPaletteEditor(
-                    palette: config.appending(path: \.palette),
-                    defaultHex: cfg.color
-                )
-            }
-            if cfg.resolvedMode == .randomHue {
-                hueSliders(
-                    saturation: store.binding(config.appending(path: \.hueSaturation)),
-                    value: store.binding(config.appending(path: \.hueValue))
-                )
-            }
+            colorModeControls(
+                modeTitleKey: "clickColorMode",
+                startTitleKey: "clickColor",
+                endTitleKey: "clickColorEnd",
+                mode: config.appending(path: \.colorMode),
+                start: config.appending(path: \.color),
+                end: config.appending(path: \.colorEnd),
+                palette: config.appending(path: \.palette),
+                hueSaturation: config.appending(path: \.hueSaturation),
+                hueValue: config.appending(path: \.hueValue),
+                includeOffset: true
+            )
             if cfg.resolvedMode == .offset {
-                slider(
-                    L10n.t("hueOffset"),
-                    value: store.binding(config.appending(path: \.hueOffset)),
-                    range: ClickButtonColorConfig.hueOffsetMin...ClickButtonColorConfig.hueOffsetMax,
-                    decimals: 0
-                )
-                .help(L10n.t("colorOffsetHelp"))
-                slider(
-                    L10n.t("saturationOffset"),
-                    value: store.binding(config.appending(path: \.saturationOffset)),
-                    range: ClickButtonColorConfig.componentOffsetMin...ClickButtonColorConfig.componentOffsetMax
-                )
-                .help(L10n.t("colorOffsetHelp"))
-                slider(
-                    L10n.t("valueOffset"),
+                hsvOffsetSliders(
+                    hue: store.binding(config.appending(path: \.hueOffset)),
+                    saturation: store.binding(config.appending(path: \.saturationOffset)),
                     value: store.binding(config.appending(path: \.valueOffset)),
-                    range: ClickButtonColorConfig.componentOffsetMin...ClickButtonColorConfig.componentOffsetMax
+                    hueRange: ClickButtonColorConfig.hueOffsetMin...ClickButtonColorConfig.hueOffsetMax,
+                    componentRange: ClickButtonColorConfig.componentOffsetMin...ClickButtonColorConfig.componentOffsetMax,
+                    helpKey: "colorOffsetHelp"
                 )
-                .help(L10n.t("colorOffsetHelp"))
                 switchRow(
                     L10n.t("offsetApplyToParticles"),
                     isOn: store.binding(config.appending(path: \.offsetApplyToParticles)),
@@ -995,64 +1053,101 @@ struct SettingsPanelView: View {
         }
     }
 
-    private func colorModePicker(title: String, mode: Binding<String>) -> some View {
-        Picker(title, selection: mode) {
+    @ViewBuilder
+    private func hsvOffsetSliders(
+        hue: Binding<Float>,
+        saturation: Binding<Float>,
+        value: Binding<Float>,
+        hueRange: ClosedRange<Float>,
+        componentRange: ClosedRange<Float>,
+        helpKey: String
+    ) -> some View {
+        slider(L10n.t("hueOffset"), value: hue, range: hueRange, decimals: 0)
+            .help(L10n.t(helpKey))
+        slider(L10n.t("saturationOffset"), value: saturation, range: componentRange)
+            .help(L10n.t(helpKey))
+        slider(L10n.t("valueOffset"), value: value, range: componentRange)
+            .help(L10n.t(helpKey))
+    }
+
+    @ViewBuilder
+    private func flickerControls(
+        toggleKey: String,
+        toggleHelpKey: String? = nil,
+        durationKey: String,
+        durationHelpKey: String? = nil,
+        frequencyKey: String,
+        frequencyHelpKey: String? = nil,
+        enabled: WritableKeyPath<FXSettings, Bool>,
+        duration: WritableKeyPath<FXSettings, Float>,
+        frequency: WritableKeyPath<FXSettings, Float>
+    ) -> some View {
+        switchRow(L10n.t(toggleKey), isOn: store.binding(enabled), help: toggleHelpKey.map { L10n.t($0) })
+        if store.model[keyPath: enabled] {
+            let durSlider = slider(
+                L10n.t(durationKey),
+                value: store.binding(duration),
+                range: EffectColoring.flickerDurationMin...EffectColoring.flickerDurationMax
+            )
+            if let durationHelpKey { durSlider.help(L10n.t(durationHelpKey)) } else { durSlider }
+
+            let freqSlider = slider(
+                L10n.t(frequencyKey),
+                value: store.binding(frequency),
+                range: EffectColoring.flickerFrequencyMin...EffectColoring.flickerFrequencyMax,
+                decimals: 0
+            )
+            if let frequencyHelpKey { freqSlider.help(L10n.t(frequencyHelpKey)) } else { freqSlider }
+        }
+    }
+
+    @ViewBuilder
+    private func colorModeControls(
+        modeTitleKey: String,
+        startTitleKey: String,
+        endTitleKey: String,
+        mode: WritableKeyPath<FXSettings, String>,
+        start: WritableKeyPath<FXSettings, String>,
+        end: WritableKeyPath<FXSettings, String>,
+        palette: WritableKeyPath<FXSettings, [WeightedColor]>,
+        hueSaturation: WritableKeyPath<FXSettings, Float>,
+        hueValue: WritableKeyPath<FXSettings, Float>,
+        hueStride: WritableKeyPath<FXSettings, Float>? = nil,
+        solidRawValue: String = TrailColorMode.solid.rawValue,
+        includeOffset: Bool = false
+    ) -> some View {
+        let activeMode = store.model[keyPath: mode]
+        Picker(L10n.t(modeTitleKey), selection: store.binding(mode)) {
             Text(L10n.t("colorModeOriginal")).tag(TrailColorMode.original.rawValue)
-            Text(L10n.t("colorModeSolid")).tag(TrailColorMode.solid.rawValue)
+            Text(L10n.t("colorModeSolid")).tag(solidRawValue)
             Text(L10n.t("colorModeGradient")).tag(TrailColorMode.gradient.rawValue)
             Text(L10n.t("colorModeRandom")).tag(TrailColorMode.random.rawValue)
             Text(L10n.t("colorModeRandomHue")).tag(TrailColorMode.randomHue.rawValue)
+            if includeOffset {
+                Text(L10n.t("colorModeOffset")).tag(ClickOverrideColorMode.offset.rawValue)
+            }
         }
-    }
-
-    @ViewBuilder
-    private func colorModeExtras(
-        mode: String,
-        startTitle: String,
-        endTitle: String,
-        start: Binding<String>,
-        end: Binding<String>,
-        palette: WritableKeyPath<FXSettings, [WeightedColor]>,
-        defaultHex: String,
-        hueSaturation: Binding<Float>? = nil,
-        hueValue: Binding<Float>? = nil,
-        hueStride: Binding<Float>? = nil
-    ) -> some View {
-        if mode == TrailColorMode.solid.rawValue {
-            HexColorRow(title: startTitle, hex: start)
+        if activeMode == solidRawValue || activeMode == TrailColorMode.gradient.rawValue {
+            HexColorRow(title: L10n.t(startTitleKey), hex: store.hexStringBinding(start))
         }
-        if mode == TrailColorMode.gradient.rawValue {
-            HexColorRow(title: startTitle, hex: start)
-            HexColorRow(title: endTitle, hex: end)
+        if activeMode == TrailColorMode.gradient.rawValue {
+            HexColorRow(title: L10n.t(endTitleKey), hex: store.hexStringBinding(end))
         }
-        if EffectColoring.isRandomMode(mode) {
-            randomPaletteEditor(palette: palette, defaultHex: defaultHex)
+        if EffectColoring.isRandomMode(activeMode) {
+            randomPaletteEditor(palette: palette, defaultHex: store.model[keyPath: start])
         }
-        if EffectColoring.isRandomHueMode(mode) {
-            hueSliders(saturation: hueSaturation, value: hueValue, stride: hueStride)
-        }
-    }
-
-    @ViewBuilder
-    private func hueSliders(
-        saturation: Binding<Float>?,
-        value: Binding<Float>?,
-        stride: Binding<Float>? = nil
-    ) -> some View {
-        if let saturation {
-            slider(L10n.t("hueSaturation"), value: saturation, range: 0...1)
-        }
-        if let value {
-            slider(L10n.t("hueValue"), value: value, range: 0...1)
-        }
-        if let stride {
-            slider(
-                L10n.t("hueStride"),
-                value: stride,
-                range: Float(EffectColoring.hueStrideMin)...Float(EffectColoring.hueStrideMax),
-                decimals: 0
-            )
-            .help(L10n.t("hueStrideHelp"))
+        if EffectColoring.isRandomHueMode(activeMode) {
+            slider(L10n.t("hueSaturation"), value: store.binding(hueSaturation), range: 0...1)
+            slider(L10n.t("hueValue"), value: store.binding(hueValue), range: 0...1)
+            if let hueStride {
+                slider(
+                    L10n.t("hueStride"),
+                    value: store.binding(hueStride),
+                    range: Float(EffectColoring.hueStrideMin)...Float(EffectColoring.hueStrideMax),
+                    decimals: 0
+                )
+                .help(L10n.t("hueStrideHelp"))
+            }
         }
     }
 
@@ -1190,18 +1285,41 @@ private struct AppListDropEditor: View {
     }
 }
 
-/// Shared columns so every slider row lines up: label, track, value.
 enum SliderRowLayout {
     static let titleWidth: CGFloat = 128
-    /// Narrower than BalloonSpace's 96 because this panel is ~440pt.
-    /// Wide enough for "1000" / "0.67" inside the system field chrome.
     static let fieldWidth: CGFloat = 64
 }
 
-/// Title, slider, and a system `TextField` on one row. Grouped Form
-/// extracts a bare `Slider`; the HStack keeps the three pieces together.
-/// The field is the BalloonSpace pattern: default SwiftUI `TextField`,
-/// width only, no custom capsule and no `NSViewRepresentable`.
+private struct CommitTextField: View {
+    let prompt: String
+    let displayValue: String
+    let commit: (String) -> String
+
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+
+    init(prompt: String = "", displayValue: String, commit: @escaping (String) -> String) {
+        self.prompt = prompt
+        self.displayValue = displayValue
+        self.commit = commit
+    }
+
+    var body: some View {
+        TextField("", text: $draft, prompt: prompt.isEmpty ? nil : Text(prompt))
+            .labelsHidden()
+            .focused($focused)
+            .onSubmit { draft = commit(draft) }
+            .onChange(of: focused) { _, on in
+                if !on { draft = commit(draft) }
+            }
+            .onAppear { draft = displayValue }
+            .onChange(of: displayValue) { _, newValue in
+                if !focused { draft = newValue }
+            }
+    }
+}
+
+/// Title, slider, and a system `TextField` on one row.
 private struct SliderWithNumber: View {
     let title: String
     @Binding var value: Float
@@ -1217,51 +1335,23 @@ private struct SliderWithNumber: View {
             Slider(value: $value, in: range)
                 .controlSize(.small)
                 .labelsHidden()
-            CompactNumericField(value: $value, range: range, decimals: decimals)
-        }
-        .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 20))
-    }
-}
-
-private struct CompactNumericField: View {
-    @Binding var value: Float
-    var range: ClosedRange<Float>
-    var decimals: Int
-
-    @State private var draft = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        TextField("", text: $draft)
+            CommitTextField(displayValue: Self.format(value, decimals: decimals)) { draft in
+                let raw = draft
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .replacingOccurrences(of: ",", with: ".")
+                if let parsed = Float(raw) {
+                    value = min(max(parsed, range.lowerBound), range.upperBound)
+                }
+                return Self.format(value, decimals: decimals)
+            }
             .multilineTextAlignment(.trailing)
             .monospacedDigit()
             .frame(width: SliderRowLayout.fieldWidth)
-            .focused($focused)
-            .onSubmit(commit)
-            .onChange(of: focused) { _, on in
-                if !on { commit() }
-            }
-            .onAppear { show(value) }
-            .onChange(of: value) { _, v in
-                if !focused { show(v) }
-            }
-    }
-
-    private func show(_ v: Float) {
-        draft = Self.format(v, decimals: decimals)
-    }
-
-    private func commit() {
-        let raw = draft
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: ",", with: ".")
-        if let parsed = Float(raw) {
-            value = min(max(parsed, range.lowerBound), range.upperBound)
         }
-        show(value)
+        .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 20))
     }
 
-    static func format(_ v: Float, decimals: Int) -> String {
+    private static func format(_ v: Float, decimals: Int) -> String {
         let clean = abs(v) < 0.0005 ? 0 : v
         return String(format: "%.\(decimals)f", clean)
     }
@@ -1272,41 +1362,25 @@ private struct CompactNumericField: View {
 private struct HexColorRow: View {
     let title: String
     @Binding var hex: String
-    @State private var draft = ""
-    @FocusState private var hexFocused: Bool
 
     var body: some View {
+        let formatted = ColorHex.normalize(hex) ?? hex
         HStack(spacing: 8) {
             Text(title)
                 .lineLimit(1)
             Spacer()
             ColorWellView(hex: $hex)
                 .frame(width: 44, height: 24)
-            TextField("", text: $draft, prompt: Text("#RRGGBB"))
-                .labelsHidden()
-                .multilineTextAlignment(.trailing)
-                .font(.system(.body, design: .monospaced))
-                .frame(width: 82)
-                .focused($hexFocused)
-                .onSubmit { commitHex() }
-                .onChange(of: hexFocused) { _, on in
-                    if !on { commitHex() }
-                }
-                .onChange(of: hex) { _, v in
-                    if !hexFocused { draft = ColorHex.normalize(v) ?? v }
-                }
-                .onAppear { draft = ColorHex.normalize(hex) ?? hex }
+            CommitTextField(prompt: "#RRGGBB", displayValue: formatted) { draft in
+                guard let normalized = ColorHex.normalize(draft) else { return formatted }
+                hex = normalized
+                return normalized
+            }
+            .multilineTextAlignment(.trailing)
+            .font(.system(.body, design: .monospaced))
+            .frame(width: 82)
         }
         .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 20))
-    }
-
-    private func commitHex() {
-        if let normalized = ColorHex.normalize(draft) {
-            hex = normalized
-            draft = normalized
-        } else {
-            draft = ColorHex.normalize(hex) ?? hex
-        }
     }
 }
 
@@ -1318,27 +1392,19 @@ private struct ColorPresetRow: View {
     let onRename: (String) -> Void
     let onDelete: () -> Void
 
-    @State private var nameDraft = ""
-    @FocusState private var nameFocused: Bool
-
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: isCurrent ? "checkmark.circle.fill" : "circle")
                 .foregroundStyle(isCurrent ? Color.accentColor : Color.secondary.opacity(0.45))
                 .imageScale(.small)
-            TextField("", text: $nameDraft, prompt: Text(L10n.t("colorPresetNamePrompt")))
-                .labelsHidden()
-                .textFieldStyle(.plain)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .focused($nameFocused)
-                .onSubmit { commitName() }
-                .onChange(of: nameFocused) { _, focused in
-                    if !focused { commitName() }
-                }
-                .onAppear { nameDraft = preset.name }
-                .onChange(of: preset.name) { _, newName in
-                    if !nameFocused { nameDraft = newName }
-                }
+            CommitTextField(prompt: L10n.t("colorPresetNamePrompt"), displayValue: preset.name) { draft in
+                let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return preset.name }
+                onRename(trimmed)
+                return trimmed
+            }
+            .textFieldStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .leading)
             Button(L10n.t("applyColorPreset"), action: onApply)
                 .controlSize(.small)
             Button(L10n.t("updateColorPreset"), action: onUpdate)
@@ -1346,16 +1412,6 @@ private struct ColorPresetRow: View {
             Button(L10n.t("removePaletteColor"), action: onDelete)
                 .controlSize(.small)
         }
-    }
-
-    private func commitName() {
-        let trimmed = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            nameDraft = preset.name
-            return
-        }
-        nameDraft = trimmed
-        onRename(trimmed)
     }
 }
 
@@ -1499,7 +1555,7 @@ private final class SettingsKeyPanel: NSPanel {
         return NSApp.sendAction(action.selector, to: text, from: self)
     }
 
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    func handleHotkey(_ event: NSEvent) -> Bool {
         if SettingsPanelHotkey.isCloseCommand(event) {
             performClose(nil)
             return true
@@ -1507,7 +1563,11 @@ private final class SettingsKeyPanel: NSPanel {
         if let action = SettingsPanelHotkey.editAction(for: event), dispatchEditAction(action) {
             return true
         }
-        return super.performKeyEquivalent(with: event)
+        return false
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        handleHotkey(event) || super.performKeyEquivalent(with: event)
     }
 }
 
@@ -1600,15 +1660,7 @@ final class SettingsPanelController: NSObject {
             guard let panel, panel.isKeyWindow else {
                 return event
             }
-            if SettingsPanelHotkey.isCloseCommand(event) {
-                panel.performClose(nil)
-                return nil
-            }
-            if let action = SettingsPanelHotkey.editAction(for: event),
-               panel.dispatchEditAction(action) {
-                return nil
-            }
-            return event
+            return panel.handleHotkey(event) ? nil : event
         }
         return panel
     }
@@ -1646,53 +1698,42 @@ final class SettingsPanelController: NSObject {
         panel?.orderOut(nil)
     }
 
-    /// File picker only. Does not call `NSApp.activate`, so global mouse
-    /// monitoring keeps running. The settings panel may become key.
     private func pickDisabledApps() {
-        pickApplications(message: L10n.t("addDisabledApp")) { [weak self] urls in
+        presentOpenPanel(allowedTypes: [.application], message: L10n.t("addDisabledApp")) { [weak self] urls in
             self?.store.addDisabledApps(from: urls)
         }
     }
 
     private func pickTypingEnhancedAXApps() {
-        pickApplications(message: L10n.t("addEnhancedAXApp")) { [weak self] urls in
+        presentOpenPanel(allowedTypes: [.application], message: L10n.t("addEnhancedAXApp")) { [weak self] urls in
             self?.store.addTypingEnhancedAXApps(from: urls)
         }
     }
 
-    private func pickApplications(message: String, completion: @escaping ([URL]) -> Void) {
+    private func importThemeFiles() {
+        let types = UTType(filenameExtension: "svg").map { [$0] } ?? []
+        presentOpenPanel(allowedTypes: types, message: L10n.t("importSVG")) { [weak self] urls in
+            self?.store.addThemeAssets(from: urls)
+        }
+    }
+
+    private func presentOpenPanel(
+        allowedTypes: [UTType],
+        message: String,
+        completion: @escaping ([URL]) -> Void
+    ) {
         let open = NSOpenPanel()
         open.canChooseFiles = true
         open.canChooseDirectories = false
         open.allowsMultipleSelection = true
-        open.allowedContentTypes = [.application]
+        if !allowedTypes.isEmpty {
+            open.allowedContentTypes = allowedTypes
+        }
         open.treatsFilePackagesAsDirectories = false
         open.message = message
         let handler: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK else { return }
             completion(open.urls)
-        }
-        if let panel {
-            open.beginSheetModal(for: panel, completionHandler: handler)
-        } else {
-            open.begin(completionHandler: handler)
-        }
-    }
-
-    /// File picker only. Does not call `NSApp.activate`, so global mouse
-    /// monitoring keeps running. The settings panel may become key.
-    private func importThemeFiles() {
-        let open = NSOpenPanel()
-        open.canChooseFiles = true
-        open.canChooseDirectories = false
-        open.allowsMultipleSelection = true
-        if let svg = UTType(filenameExtension: "svg") {
-            open.allowedContentTypes = [svg]
-        }
-        open.message = L10n.t("importSVG")
-        let handler: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard response == .OK else { return }
-            self?.store.addThemeAssets(from: open.urls)
         }
         if let panel {
             open.beginSheetModal(for: panel, completionHandler: handler)

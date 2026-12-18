@@ -19,6 +19,26 @@ enum UpdateState: Equatable {
 /// isn't possible (raw binary, unwritable bundle location, or any failure) it
 /// falls back to opening the GitHub Releases page so the user can grab the
 /// DMG manually.
+private struct GitHubRelease: Decodable {
+    struct Asset: Decodable {
+        let name: String
+        let browserDownloadUrl: String
+
+        enum CodingKeys: String, CodingKey {
+            case name
+            case browserDownloadUrl = "browser_download_url"
+        }
+    }
+
+    let tagName: String
+    let assets: [Asset]
+
+    enum CodingKeys: String, CodingKey {
+        case tagName = "tag_name"
+        case assets
+    }
+}
+
 final class UpdateManager: ObservableObject {
     @Published private(set) var state: UpdateState = .idle
     @Published private(set) var latestVersion: String?
@@ -26,10 +46,9 @@ final class UpdateManager: ObservableObject {
     @Published private(set) var downloadProgress: Double = 0
 
     private let session: URLSession
-    private var downloadTask: URLSessionDownloadTask?
     private var progressObservation: NSKeyValueObservation?
     /// The latest-release JSON from the GitHub API (kept for the asset lookup).
-    private var latestRelease: [String: Any]?
+    private var latestRelease: GitHubRelease?
     /// When the last check ran (also for automatic checks); used for throttling.
     private var lastCheckDate: Date?
 
@@ -59,18 +78,16 @@ final class UpdateManager: ObservableObject {
             URL(string: $0 + AppInfo.latestReleaseAPI.absoluteString)
         }
 
-        fetchReleaseJSON(urls: urls, index: 0) { [weak self] object in
+        fetchReleaseJSON(urls: urls, index: 0) { [weak self] release in
             DispatchQueue.main.async {
                 guard let self else { return }
-                guard let object, let tag = object["tag_name"] as? String else {
-                    // Automatic checks stay quiet on failure (offline etc.) —
-                    // the user didn't ask for this one.
+                guard let release else {
                     self.state = silent ? .idle : .failed(L10n.t("updateCheckFailed"))
                     return
                 }
-                self.latestRelease = object
-                self.latestVersion = UpdateManager.versionString(tag)
-                self.state = UpdateManager.compare(AppInfo.version, tag) < 0 ? .updateAvailable : .upToDate
+                self.latestRelease = release
+                self.latestVersion = UpdateManager.versionString(release.tagName)
+                self.state = UpdateManager.compare(AppInfo.version, release.tagName) < 0 ? .updateAvailable : .upToDate
             }
         }
     }
@@ -107,7 +124,7 @@ final class UpdateManager: ObservableObject {
     private func fetchReleaseJSON(
         urls: [URL],
         index: Int,
-        completion: @escaping ([String: Any]?) -> Void
+        completion: @escaping (GitHubRelease?) -> Void
     ) {
         guard index < urls.count else {
             completion(nil)
@@ -119,9 +136,8 @@ final class UpdateManager: ObservableObject {
         request.setValue("BA-Click-mac/\(AppInfo.version)", forHTTPHeaderField: "User-Agent")
         let task = session.dataTask(with: request) { [weak self] data, _, error in
             if let data, error == nil,
-               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               object["tag_name"] as? String != nil {
-                completion(object)
+               let release = try? JSONDecoder().decode(GitHubRelease.self, from: data) {
+                completion(release)
                 return
             }
             self?.fetchReleaseJSON(urls: urls, index: index + 1, completion: completion)
@@ -134,8 +150,9 @@ final class UpdateManager: ObservableObject {
         NSWorkspace.shared.open(AppInfo.repoURL)
     }
 
-    /// Open the Releases page in the browser.
-    func openReleases() {
+    private func failAndOpenReleases(_ key: String, detach mount: URL? = nil) {
+        if let mount { detachDMG(mount) }
+        state = .failed(L10n.t(key))
         NSWorkspace.shared.open(AppInfo.releasesURL)
     }
 
@@ -147,14 +164,9 @@ final class UpdateManager: ObservableObject {
             state = .failed(L10n.t("homebrewUpdate"))
             return
         }
-        guard let release = latestRelease,
-              let assets = release["assets"] as? [[String: Any]],
-              let target = assets.first(where: {
-                  ($0["name"] as? String)?.contains("\(AppInfo.archSuffix).dmg") ?? false
-              }),
-              let urlString = target["browser_download_url"] as? String,
-              let url = URL(string: urlString) else {
-            fallbackToReleases()
+        guard let target = latestRelease?.assets.first(where: { $0.name.contains("\(AppInfo.archSuffix).dmg") }),
+              let url = URL(string: target.browserDownloadUrl) else {
+            failAndOpenReleases("updateNotPossible")
             return
         }
 
@@ -162,7 +174,7 @@ final class UpdateManager: ObservableObject {
         let bundlePath = Bundle.main.bundlePath
         guard bundlePath.hasSuffix(".app"),
               canReplaceBundle(at: bundlePath) else {
-            fallbackToReleases()
+            failAndOpenReleases("updateNotPossible")
             return
         }
 
@@ -171,7 +183,7 @@ final class UpdateManager: ObservableObject {
         // Try the direct GitHub download URL first, then each proxy (the
         // proxies forward github.com/.../releases/download/... URLs).
         var urls = [url]
-        urls += GitHubProxy.download.compactMap { URL(string: $0 + urlString) }
+        urls += GitHubProxy.download.compactMap { URL(string: $0 + target.browserDownloadUrl) }
         downloadDMG(urls: urls, index: 0, currentApp: bundlePath)
     }
 
@@ -181,8 +193,7 @@ final class UpdateManager: ObservableObject {
     private func downloadDMG(urls: [URL], index: Int, currentApp: String) {
         guard index < urls.count else {
             progressObservation = nil
-            state = .failed(L10n.t("updateDownloadFailed"))
-            openReleases()
+            failAndOpenReleases("updateDownloadFailed")
             return
         }
         var request = URLRequest(url: urls[index])
@@ -204,7 +215,6 @@ final class UpdateManager: ObservableObject {
                 self?.downloadProgress = min(max(progress.fractionCompleted, 0), 1)
             }
         }
-        downloadTask = task
         task.resume()
     }
 
@@ -225,13 +235,6 @@ final class UpdateManager: ObservableObject {
         bundlePath.contains("/Caskroom/")
     }
 
-    private func fallbackToReleases() {
-        state = .failed(L10n.t("updateNotPossible"))
-        openReleases()
-    }
-
-    /// Mount the (already downloaded) DMG, locate the app inside, and hand the
-    /// replacement + relaunch off to a detached helper script.
     private func installFromDMG(at tempURL: URL, currentApp: String) {
         let fm = FileManager.default
 
@@ -244,21 +247,17 @@ final class UpdateManager: ObservableObject {
             }
             try fm.copyItem(at: tempURL, to: dmgURL)
         } catch {
-            state = .failed(L10n.t("updateDownloadFailed"))
-            openReleases()
+            failAndOpenReleases("updateDownloadFailed")
             return
         }
 
         guard let mount = mountDMG(at: dmgURL) else {
-            state = .failed(L10n.t("updateMountFailed"))
-            openReleases()
+            failAndOpenReleases("updateMountFailed")
             return
         }
         let newApp = mount.appendingPathComponent("BA Click.app")
         guard fm.fileExists(atPath: newApp.path) else {
-            detachDMG(mount)
-            state = .failed(L10n.t("updateMountFailed"))
-            openReleases()
+            failAndOpenReleases("updateMountFailed", detach: mount)
             return
         }
 
@@ -266,9 +265,7 @@ final class UpdateManager: ObservableObject {
             .appendingPathComponent("ba-click-update-\(ProcessInfo.processInfo.processIdentifier).sh")
         let logURL = logFileURL()
         guard writeHelperScript(to: helperURL) else {
-            detachDMG(mount)
-            state = .failed(L10n.t("updateMountFailed"))
-            openReleases()
+            failAndOpenReleases("updateMountFailed", detach: mount)
             return
         }
 
@@ -347,17 +344,20 @@ final class UpdateManager: ObservableObject {
         set -u
         APP_PID="$1"; CURRENT_APP="$2"; NEW_APP="$3"; DMG="$4"; MOUNT="$5"; LOG="$6"; SELF="$7"
         log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOG"; }
+        fail() {
+          log "ERROR: $1"
+          open "\(AppInfo.releasesURL.absoluteString)"
+          hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
+          rm -f "$DMG" "$SELF" || true
+          exit 1
+        }
         log "waiting for pid $APP_PID to exit"
         while kill -0 "$APP_PID" 2>/dev/null; do
           sleep 0.5
         done
         sleep 1
         if [ ! -d "$NEW_APP" ]; then
-          log "ERROR: new app missing at $NEW_APP"
-          open "\(AppInfo.releasesURL.absoluteString)"
-          hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
-          rm -f "$DMG" "$SELF" || true
-          exit 1
+          fail "new app missing at $NEW_APP"
         fi
         # Only ever replace the running app with a build signed by the *same*
         # certificate: the new app must satisfy the running app's designated
@@ -365,11 +365,7 @@ final class UpdateManager: ObservableObject {
         # (e.g. served by a proxy) fails this and is refused.
         REQ="$(/usr/bin/codesign -d -r- "$CURRENT_APP" 2>&1 | sed -n 's/^designated => //p')"
         if [ -z "$REQ" ] || ! /usr/bin/codesign --verify --strict -R="$REQ" "$NEW_APP" >>"$LOG" 2>&1; then
-          log "ERROR: signature check failed for $NEW_APP — refusing to replace"
-          open "\(AppInfo.releasesURL.absoluteString)"
-          hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
-          rm -f "$DMG" "$SELF" || true
-          exit 1
+          fail "signature check failed for $NEW_APP — refusing to replace"
         fi
         # Swap atomically: copy the new app to a staging dir beside the old
         # one, then rename-swap — so a failed copy can't leave no app at all.
@@ -443,10 +439,7 @@ final class UpdateManager: ObservableObject {
     /// swallowed by the numeric parse — dropping it made "0.2.2-beta1"
     /// compare equal to "0.2" and misreport updates.
     static func parseVersion(_ string: String) -> (core: [Int], prerelease: String?) {
-        var trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if trimmed.hasPrefix("v") {
-            trimmed.removeFirst()
-        }
+        let trimmed = versionString(string).lowercased()
         if let hyphen = trimmed.firstIndex(of: "-") {
             let core = String(trimmed[..<hyphen]).split(separator: ".").compactMap { Int($0) }
             let pre = String(trimmed[trimmed.index(after: hyphen)...])

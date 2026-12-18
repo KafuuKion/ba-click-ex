@@ -4,6 +4,25 @@ import QuartzCore
 import CoreGraphics
 import simd
 
+/// MTKView that reports itself as non-opaque so AppKit/WindowServer
+/// keeps the overlay transparent.
+final class TransparentMTKView: MTKView {
+    override var isOpaque: Bool { false }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        wantsLayer = true
+        layer?.isOpaque = false
+        layer?.backgroundColor = NSColor.clear.cgColor
+    }
+
+    override func updateLayer() {
+        super.updateLayer()
+        layer?.isOpaque = false
+        layer?.backgroundColor = NSColor.clear.cgColor
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// One transparent overlay per attached display: window + renderer + the
     /// display frame its coordinates are local to. macOS does not reliably
@@ -26,16 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var overlays: [Overlay] = []
     private var overlayScreenFrames: [NSRect] = []
     private var housekeepingTickCount = 0
-    // Primary overlay (overlays[0]) — the display link's view, the HUD's
-    // superview and the settings/debug surface.
-    private var window: NSWindow?
-    private var overlayView: TransparentMTKView?
     private var mouseMonitor: MouseMonitor?
     private var typingMonitor: TypingMonitor?
-    private var renderer: Renderer?
     private var statusLabel: NSTextField?
     private var statusTimer: Timer?
-    private var spaceObserver: NSObjectProtocol?
     private var clickLoopTimer: Timer?
     /// Menu bar (status) item so the overlay can be quit without the Dock.
     private var statusItem: NSStatusItem?
@@ -76,12 +89,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastRenderTickTime: TimeInterval = 0
     // Diagnostic HUD counters (BA_SHOW_HUD=1): cumulative, rates derived per
     // housekeeping update.
-    private var hudTicks = 0
-    private var hudDraws = 0
-    private var hudPacerSkips = 0
-    private var hudInFlightSkips = 0
-    private var hudEmptySkips = 0
-    private var lastHUDUpdate: TimeInterval = 0
     private struct HUDCounters {
         var ticks = 0
         var draws = 0
@@ -89,6 +96,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var inFlightSkips = 0
         var emptySkips = 0
     }
+    private var hudCounters = HUDCounters()
+    private var lastHUDUpdate: TimeInterval = 0
     private var lastHUDCounters = HUDCounters()
     private var lastOverlayDrawTime: TimeInterval = 0
     private var lastSampledMouseLocation: NSPoint?
@@ -133,6 +142,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let stallThreshold: TimeInterval = 0.5
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        cachedSettings = store.model
+        L10n.language = L10n.Language(rawValue: cachedSettings.language) ?? .system
+        currentRenderInterval = 1.0 / Double(max(1, cachedSettings.refreshRate))
+
         setupMainMenu()
         setupStatusItem()
 
@@ -144,28 +157,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             bail("Metal is not supported on this Mac")
         }
 
-        cachedSettings = store.model
-        overlays = makeOverlays(device: device)
-        overlayScreenFrames = overlays.map(\.screenFrame)
-        guard let primaryOverlay = overlays.first else {
+        rebuildOverlays(device: device)
+        guard !overlays.isEmpty else {
             bail("Failed to initialize overlay windows")
         }
-        window = primaryOverlay.window
-        overlayView = primaryOverlay.view
-        renderer = primaryOverlay.renderer
-        overlays.forEach { $0.window.orderFrontRegardless() }
+        reapplyTransparency()
 
-        self.reapplyTransparency()
-
-        // Management panel + live settings wiring: every panel change applies
-        // to the renderer immediately and (if the render timer is running)
-        // restarts it at the new refresh rate.
         settingsPanel = SettingsPanelController(store: store, updateManager: updateManager)
-        currentRenderInterval = 1.0 / Double(max(1, cachedSettings.refreshRate))
-        L10n.language = L10n.Language(rawValue: cachedSettings.language) ?? .system
 
-        // Repeated launches cannot start a second instance (SingleInstance
-        // refuses the lock); they post this notification before exiting.
         DistributedNotificationCenter.default().addObserver(
             self,
             selector: #selector(handleShowSettingsRequest(_:)),
@@ -175,8 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
 
         store.onChange = { [weak self] in
-            guard let self else { return }
-            self.applyCurrentSettings()
+            self?.applyCurrentSettings()
         }
         store.onTypingPermissionGranted = { [weak self] in
             guard let self else { return }
@@ -184,7 +182,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.syncTypingMonitor()
         }
 
-        // Battery saver: re-evaluate effects whenever AC/battery state changes.
         powerMonitor.onPowerStateChanged = { [weak self] in
             guard let self else { return }
             self.onACPower = PowerMonitor.isOnACPower
@@ -193,129 +190,79 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         powerMonitor.start()
         refreshListedAppBlock()
 
-        // Auto update check shortly after launch (opt-out; throttled + silent).
         if cachedSettings.autoUpdateCheck {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                 self?.updateManager.autoCheckIfDue()
             }
         }
 
-        // This overlay is never the frontmost app, so App Nap would throttle
-        // its timers/rendering randomly. Assert an activity so clicks are
-        // always processed and frames always drawn.
         activityToken = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated],
             reason: "ba-click overlay: keep rendering and mouse handling live"
         )
 
-        // The built-in screenshot window picker hit-tests the topmost window
-        // even when its content is uncapturable. Take the overlays out while
-        // that UI is on screen, then restore them when it exits.
-        screenshotUIMonitor.onChange = { [weak self] active in
-            self?.setOverlaysHiddenForScreenshotUI(active)
+        screenshotUIMonitor.onChange = { [weak self] _ in
+            self?.syncOverlayVisibility()
         }
         screenshotUIMonitor.start()
 
+        setupLifecycleObservers()
+        setupHUDAndHousekeeping()
+        setupInputMonitors()
+    }
+
+    private func setupLifecycleObservers() {
         let workspace = NSWorkspace.shared.notificationCenter
-        workspace.addObserver(
-            forName: NSWorkspace.didLaunchApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.refreshListedAppBlock()
-        }
-        workspace.addObserver(
-            forName: NSWorkspace.didTerminateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.refreshListedAppBlock()
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.refreshListedAppBlock()
+            }
         }
 
         lastSampledMouseLocation = NSEvent.mouseLocation
         startRenderTimer()
 
-        // Some macOS Spaces switches demote or hide the overlay window even
-        // though it joins all spaces; re-assert ordering + transparency after
-        // every active-space / screen change so the effect doesn't vanish.
         let recover: (Notification) -> Void = { [weak self] _ in
             guard let self else { return }
             DispatchQueue.main.async {
-                // Screenshot UI opening can fire Space / screen / activation
-                // notifications. Re-ordering here would put the overlay back
-                // under the window picker.
                 guard !self.screenshotUIMonitor.isActive else { return }
-                // Display layout may have changed: realign one overlay with
-                // every attached display.
                 self.updateOverlayGeometry()
-                // Don't fight the intentional hide used for fullscreen apps.
-                guard !self.fullscreenHidden else { return }
-                // Recompute fullscreen state immediately (e.g. on app
-                // activation / Space change) instead of waiting for the next
-                // 0.5s housekeeping tick.
                 self.updateFullscreenState()
-                guard !self.screenshotUIMonitor.isActive else { return }
+                guard !self.fullscreenHidden, !self.screenshotUIMonitor.isActive else { return }
                 self.startRenderTimer()
                 self.reapplyTransparency()
                 self.overlays.forEach { $0.window.orderFrontRegardless() }
-                if self.cachedSettings.typingEffectEnabled {
-                    self.typingMonitor?.refreshPermissionIfNeeded()
-                    if self.acceptsEffectInput {
-                        self.typingMonitor?.prepareFrontmostApp()
-                    }
-                }
+                self.refreshTypingMonitorOnActivation()
             }
         }
-        self.spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.activeSpaceDidChangeNotification,
-            object: nil,
-            queue: .main,
-            using: recover
-        )
-        // Resolution/configuration changes and windows moving between
-        // screens also re-attach the layer and can stall the overlay.
-        _ = NotificationCenter.default.addObserver(
+        workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: recover)
+        NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
             queue: .main,
             using: recover
         )
-        _ = NotificationCenter.default.addObserver(
-            forName: NSWindow.didChangeScreenNotification,
-            object: window,
-            queue: .main,
-            using: recover
-        )
-        // Lightweight app-activation handler: switching apps does NOT need to
-        // resize/redisplay/reorder overlays or spin up the display link, which
-        // would stall WindowServer during heavy GPU load. Only recheck
-        // fullscreen hiding and warm up AX for the newly frontmost app.
-        let handleAppActivation: (Notification) -> Void = { [weak self] _ in
+
+        workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             DispatchQueue.main.async {
                 guard !self.screenshotUIMonitor.isActive else { return }
                 self.updateFullscreenState()
-                if self.cachedSettings.typingEffectEnabled {
-                    self.typingMonitor?.refreshPermissionIfNeeded()
-                    if self.acceptsEffectInput {
-                        self.typingMonitor?.prepareFrontmostApp()
-                    }
-                }
+                self.refreshTypingMonitorOnActivation()
             }
         }
-        // Only Space switches and display changes (actually changing the surface)
-        // need full overlay geometry + order recovery.
-        _ = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil,
-            queue: .main,
-            using: handleAppActivation
-        )
+    }
 
-        // Debug HUD: hidden by default; enable with BA_SHOW_HUD=1. The 0.5s
-        // housekeeping timer always runs (fullscreen state + stall watchdog);
-        // it only touches the label when the HUD is actually shown.
-        if getenv("BA_SHOW_HUD") != nil {
+    private func refreshTypingMonitorOnActivation() {
+        guard cachedSettings.typingEffectEnabled else { return }
+        typingMonitor?.refreshPermissionIfNeeded()
+        if acceptsEffectInput {
+            typingMonitor?.prepareFrontmostApp()
+        }
+    }
+
+    private func setupHUDAndHousekeeping() {
+        if getenv("BA_SHOW_HUD") != nil, let primaryOverlay = overlays.first {
             let label = NSTextField(labelWithString: "ba-click status")
             label.frame = NSRect(x: 20, y: primaryOverlay.screenFrame.height - 50, width: 800, height: 26)
             label.isBezeled = false
@@ -323,8 +270,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             label.textColor = .white
             label.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .medium)
             primaryOverlay.view.addSubview(label)
-            self.statusLabel = label
+            statusLabel = label
         }
+
         let timer = Timer(timeInterval: Self.housekeepingInterval, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.updateStatus()
@@ -337,19 +285,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         timer.tolerance = 0.1
         RunLoop.main.add(timer, forMode: .common)
-        self.statusTimer = timer
+        statusTimer = timer
         updateStatus()
+    }
 
-        // Capture global mouse events. The overlay itself ignores mouse events,
-        // so we observe them system-wide and feed the effect manually.
-        //
-        // The event callbacks only WAKE the render loop; the actual trail
-        // sampling happens every render tick (renderTick) so the trail stays
-        // dense even when events are coalesced. The click still feeds directly.
+    private func setupInputMonitors() {
         let monitor = MouseMonitor()
         monitor.onMouseDown = { [weak self] point in
             guard let self, self.acceptsEffectInput else { return }
-            self.startRenderTimer() // wake the idle-stopped render loop
+            self.startRenderTimer()
             self.addClick(at: point, button: .left)
         }
         monitor.onRightMouseDown = { [weak self] point in
@@ -362,13 +306,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.startRenderTimer()
             self.addClick(at: point, button: .middle)
         }
-        monitor.onMouseDrag = { [weak self] _ in
+        monitor.onMouseDrag = { [weak self] in
             guard let self, self.acceptsEffectInput else { return }
             self.startRenderTimer()
         }
-        monitor.onMouseMove = { [weak self] _ in
-            // Wake on free movement when either the trail or movement shards
-            // are enabled without holding a button.
+        monitor.onMouseMove = { [weak self] in
             guard let self,
                   self.acceptsEffectInput,
                   self.cachedSettings.trailAlwaysVisible || !self.cachedSettings.shardsOnlyWhenHolding else {
@@ -380,9 +322,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mouseMonitor = monitor
         syncTypingMonitor()
 
-        // BA_CLICK_LOOP=1 auto-spawns a click at screen center every 0.9s so
-        // the click animation (disk -> arcs -> shrink) can be inspected in
-        // isolation without the cursor trail.
         if getenv("BA_CLICK_LOOP") != nil {
             let loop = Timer(timeInterval: 0.9, repeats: true) { [weak self] _ in
                 guard let self, self.acceptsEffectInput else { return }
@@ -392,18 +331,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             RunLoop.main.add(loop, forMode: .common)
             clickLoopTimer = loop
-        }
-
-        // NOTE: do NOT call NSApp.activate(...) here. If our app becomes
-        // frontmost, AppKit's global mouse monitor stops receiving clicks from
-        // our own app and the effect appears dead until the user focuses
-        // another application.
-    }
-
-    private func makeOverlays(device: MTLDevice) -> [Overlay] {
-        let screens = NSScreen.screens.isEmpty ? [NSScreen.main].compactMap { $0 } : NSScreen.screens
-        return screens.compactMap { screen in
-            makeOverlay(device: device, screen: screen)
         }
     }
 
@@ -471,7 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         view.enableSetNeedsDisplay = false
 
         guard let renderer = Renderer(view: view) else { return nil }
-        renderer.applySettings(store.model)
+        renderer.applySettings(cachedSettings)
         panel.contentView = view
         return Overlay(window: panel, view: view, renderer: renderer, screenFrame: frame)
     }
@@ -504,7 +431,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             offsetMultiplier: cachedSettings.typingCaretOffsetY
         )
         guard let routed = overlay(containing: adjustedPoint) else { return }
-        routed.overlay.renderer.particleSystem.addKeystroke(at: routed.localPoint, text: text)
+        routed.overlay.renderer.particleSystem.addKeystroke(
+            at: routed.localPoint,
+            text: text,
+            caretHeight: Float(anchor.height)
+        )
     }
 
     private func heldClickButton() -> ClickButton? {
@@ -520,7 +451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func overlay(containing point: NSPoint) -> (overlay: Overlay, localPoint: SIMD2<Float>)? {
         guard let index = ScreenGeometry.frameIndex(for: point, in: overlayScreenFrames) else { return nil }
         let overlay = overlays[index]
-        return (overlay, ScreenGeometry.shared.convert(point, in: overlay.screenFrame))
+        return (overlay, ScreenGeometry.convert(point, in: overlay.screenFrame))
     }
 
     /// Re-assert the CAMetalLayer transparency. The layer can reset its
@@ -528,47 +459,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// switch or when moved between primary window and fullscreen panel),
     /// which otherwise makes the overlay disappear.
     private func reapplyTransparency() {
-        DispatchQueue.main.async {
-            for overlay in self.overlays {
-                overlay.view.wantsLayer = true
-                overlay.view.layer?.isOpaque = false
-                overlay.view.layer?.backgroundColor = NSColor.clear.cgColor
-            }
+        for overlay in overlays {
+            overlay.view.wantsLayer = true
+            overlay.view.layer?.isOpaque = false
+            overlay.view.layer?.backgroundColor = NSColor.clear.cgColor
         }
     }
 
-    /// While the built-in screenshot UI is active, remove the overlays from
-    /// the window server. `sharingType = .none` only blocks content capture:
-    /// the picker still selects the full-screen overlay and then fails to save
-    /// the shot. Ordering the windows out is what lets the picker reach the
-    /// real app window underneath. Rendering stops at the same time so a
-    /// static capture does not compete with the effect for GPU time.
-    private func setOverlaysHiddenForScreenshotUI(_ hidden: Bool) {
+    private func syncOverlayVisibility() {
         guard !overlays.isEmpty else { return }
-        if hidden {
+        if screenshotUIMonitor.isActive || fullscreenHidden {
             stopRenderTimer()
             typingMonitor?.stop()
             lastSampledMouseLocation = nil
-            // Clicks made while the UI is up belong to the UI, not the effect.
-            // Drop everything queued so nothing replays on restore.
             screenDirty = true
+            let captureActive = screenshotUIMonitor.isActive
             for overlay in overlays {
-                // Drop below app windows first: the picker snapshots by
-                // level, and orderOut is not visible to it for ~300 ms.
-                overlay.window.level = Self.overlayHiddenForCaptureLevel
+                if captureActive {
+                    // Drop below app windows first: the picker snapshots by
+                    // level, and orderOut is not visible to it for ~300 ms.
+                    overlay.window.level = Self.overlayHiddenForCaptureLevel
+                }
                 overlay.window.alphaValue = 0
                 overlay.window.orderOut(nil)
-                overlay.window.setIsVisible(false)
-                overlay.window.level = Self.overlayHiddenForCaptureLevel
+                if captureActive {
+                    overlay.window.setIsVisible(false)
+                }
                 overlay.renderer.particleSystem.clear()
             }
             return
         }
 
-        // Do not resurrect windows that were intentionally hidden because a
-        // fullscreen app is in front; updateFullscreenState will restore them
-        // when it is appropriate.
-        guard !fullscreenHidden else { return }
         for overlay in overlays {
             overlay.window.setIsVisible(true)
             overlay.window.level = Self.overlayWindowLevel
@@ -585,21 +506,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reapplyTransparency()
     }
 
-    /// Keep one transparent overlay aligned with each attached display:
-    /// resize in place when frames merely changed, rebuild when displays were
-    /// added/removed.
-    /// Tear down and recreate one overlay per display.
     private func rebuildOverlays(device: MTLDevice) {
-        let screens = NSScreen.screens
+        let screens = NSScreen.screens.isEmpty ? [NSScreen.main].compactMap { $0 } : NSScreen.screens
         guard !screens.isEmpty else { return }
         let label = statusLabel
         overlays.forEach { $0.window.orderOut(nil) }
         overlays = screens.compactMap { makeOverlay(device: device, screen: $0) }
         overlayScreenFrames = overlays.map(\.screenFrame)
         guard let primaryOverlay = overlays.first else { return }
-        window = primaryOverlay.window
-        overlayView = primaryOverlay.view
-        renderer = primaryOverlay.renderer
         if let label {
             label.removeFromSuperview()
             label.frame.origin.y = primaryOverlay.screenFrame.height - 50
@@ -615,10 +529,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let screens = NSScreen.screens
         guard !screens.isEmpty else { return }
         let frames = screens.map(\.frame)
-        let needsRebuild = frames.count != overlays.count ||
-            zip(frames, overlays.map(\.screenFrame)).contains { !$0.equalTo($1) }
 
-        if needsRebuild, let device = overlays.first?.view.device ?? MTLCreateSystemDefaultDevice() {
+        if frames.count != overlays.count,
+           let device = overlays.first?.view.device ?? MTLCreateSystemDefaultDevice() {
             rebuildOverlays(device: device)
             return
         }
@@ -690,8 +603,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// settings change and on power-state changes (battery saver).
     private func applyCurrentSettings() {
         cachedSettings = store.model
-        listedAppBlocked = listedAppsAreRunning()
+        listedAppBlocked = DisabledAppMatcher.isAnyRunning(listed: cachedSettings.disabledApps)
         applySettingsToRenderers()
+        updateFullscreenState()
         syncRenderTimer()
         if !effectsAllowed {
             lastSampledMouseLocation = nil
@@ -701,31 +615,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         syncTypingMonitor()
     }
 
-    private func listedAppsAreRunning() -> Bool {
-        let listed = cachedSettings.disabledApps
-        guard !listed.isEmpty else { return false }
-        var listedPaths: [String] = []
-        for item in listed {
-            if !item.bundleIdentifier.isEmpty,
-               !NSRunningApplication.runningApplications(withBundleIdentifier: item.bundleIdentifier).isEmpty {
-                return true
-            }
-            if !item.path.isEmpty {
-                listedPaths.append(item.path)
-            }
-        }
-        guard !listedPaths.isEmpty else { return false }
-        for app in NSWorkspace.shared.runningApplications {
-            guard let path = app.bundleURL?.path else { continue }
-            if listedPaths.contains(path) {
-                return true
-            }
-        }
-        return false
-    }
-
     private func refreshListedAppBlock() {
-        let blocked = listedAppsAreRunning()
+        let blocked = DisabledAppMatcher.isAnyRunning(listed: cachedSettings.disabledApps)
         guard blocked != listedAppBlocked else { return }
         applyCurrentSettings()
     }
@@ -818,10 +709,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !screenshotUIMonitor.isActive, !fullscreenHidden else { return }
         let now = CACurrentMediaTime()
         lastRenderTickTime = now
-        hudTicks += 1
+        hudCounters.ticks += 1
 
-        // Visible-frame staleness as of tick start (before this tick's draws
-        // refresh it): the pressure signal for render-scale degradation.
         if effectsAllowed, lastOverlayDrawTime > 0 {
             let staleness = now - lastOverlayDrawTime
             if staleness < DrawPacer.resetGap {
@@ -834,105 +723,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         let drawNow = drawPacer.shouldDraw(at: now, budget: currentRenderInterval)
-        let heldButton = acceptsEffectInput ? heldClickButton() : nil
-        let holdActive = acceptsEffectInput && cachedSettings.holdParticlesEnabled && cachedSettings.holdParticlesRate > 0
-        var wantTrail = false
-        var wantMoveShards = false
-        if acceptsEffectInput {
-            // Bit 0 = left, bit 1 = right, bit 2 = middle (button 3). Any held
-            // button feeds the trail/shards when "only while holding" is on.
-            let dragging = (NSEvent.pressedMouseButtons & 0b111) != 0
-            wantTrail = cachedSettings.trailAlwaysVisible || dragging
-            wantMoveShards = !cachedSettings.shardsOnlyWhenHolding || dragging
-            if wantTrail || wantMoveShards {
-                let point = NSEvent.mouseLocation
-                if point != lastSampledMouseLocation {
-                    let previousPoint = lastSampledMouseLocation
-                    lastSampledMouseLocation = point
-                    // The sample belongs to the display the cursor is on.
-                    if let routed = overlay(containing: point) {
-                        var seedFrom: SIMD2<Float>?
-                        var seedTime: Double?
-                        if wantTrail,
-                           routed.overlay.renderer.particleSystem.trail.isEmpty,
-                           let prev = previousPoint,
-                           let prevRouted = overlay(containing: prev),
-                           prevRouted.overlay === routed.overlay {
-                            let dist = simd_distance(prevRouted.localPoint, routed.localPoint)
-                            if dist > ParticleSystem.minTrailMoveEpsilon && dist <= 200 {
-                                seedFrom = prevRouted.localPoint
-                                seedTime = now - min(currentRenderInterval, 0.05)
-                            }
-                        }
-                        routed.overlay.renderer.particleSystem.addPointerSample(
-                            at: routed.localPoint,
-                            emitTrail: wantTrail,
-                            emitShards: wantMoveShards,
-                            button: heldButton ?? .left,
-                            seedFrom: seedFrom,
-                            seedTime: seedTime
-                        )
-                    }
-                }
-            } else {
-                lastSampledMouseLocation = nil
-            }
-            if holdActive, let button = heldButton {
-                let point = NSEvent.mouseLocation
-                let routed = overlay(containing: point)
-                for ov in overlays {
-                    if let routed, ov === routed.overlay {
-                        ov.renderer.particleSystem.updateHoldShards(
-                            at: routed.localPoint,
-                            button: button,
-                            now: now
-                        )
-                    } else {
-                        ov.renderer.particleSystem.resetHoldState()
-                    }
-                }
-            } else {
-                overlays.forEach { $0.renderer.particleSystem.resetHoldState() }
-            }
-        } else {
-            lastSampledMouseLocation = nil
-            overlays.forEach { $0.renderer.particleSystem.resetHoldState() }
-        }
-        // Skipped draws only delay the repaint; the accumulated trail points
-        // are all rendered on the next draw, so nothing is lost. Per-display:
-        // empty displays skip their whole pipeline. And a display whose
-        // previous frame is still executing is skipped too — waiting in
-        // `currentDrawable` would freeze the main thread (and sampling) for
-        // up to ~1s under GPU contention.
+        let (wantTrail, wantMoveShards, holdEmitting) = samplePointerInput(now: now)
+
         var drewContent = false
         if drawNow {
             for overlay in overlays {
                 let ps = overlay.renderer.particleSystem
                 guard ps.hasActiveParticles() else {
-                    hudEmptySkips += 1
+                    hudCounters.emptySkips += 1
                     continue
                 }
                 guard ps.hasVisibleContent() else {
                     ps.update(now: now)
-                    hudEmptySkips += 1
+                    hudCounters.emptySkips += 1
                     continue
                 }
                 guard !overlay.renderer.isFrameInFlight else {
-                    hudInFlightSkips += 1
+                    hudCounters.inFlightSkips += 1
                     continue
                 }
                 overlay.view.draw()
                 lastOverlayDrawTime = now
-                hudDraws += 1
+                hudCounters.draws += 1
                 drewContent = true
             }
         } else {
-            hudPacerSkips += 1
+            hudCounters.pacerSkips += 1
         }
 
-        // When content just vanished (effects disabled, expired during
-        // skipped ticks), paint one final blank frame — otherwise the last
-        // frame with the particles would linger on the drawable forever.
         if drewContent {
             screenDirty = true
         } else if screenDirty {
@@ -943,24 +761,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     continue
                 }
                 overlay.view.draw()
-                hudDraws += 1
+                hudCounters.draws += 1
             }
             if clearedAll { screenDirty = false }
         }
 
-        // Render-scale pressure: sustained visible staleness (>100ms EMA) or
-        // a degraded pacer. Only the GLOW degrades — the bloom/scene
-        // textures drop from 0.5x to 0.25x native (a pure blur either way)
-        // while the core particles stay at full drawable resolution, so
-        // there is no pixelation on the trail/click content itself.
         let underPressure = drawPacer.degraded || drawStalenessEMA > 0.1
         let targetBloomRes: CGFloat = underPressure ? 0.25 : 0.5
         for overlay in overlays where overlay.renderer.bloomResolutionScale != targetBloomRes {
             overlay.renderer.bloomResolutionScale = targetBloomRes
             overlay.renderer.refreshBloomResolution()
         }
-        // Nothing left on any screen -> stop until the next interaction.
-        let holdEmitting = holdActive && heldButton != nil
         let cursorMovedSinceSample = (wantTrail || wantMoveShards)
             && NSEvent.mouseLocation != lastSampledMouseLocation
         if !holdEmitting,
@@ -969,6 +780,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            !overlays.contains(where: { $0.renderer.particleSystem.hasActiveParticles() }) {
             stopRenderTimer()
         }
+    }
+
+    private func samplePointerInput(now: Double) -> (wantTrail: Bool, wantMoveShards: Bool, holdEmitting: Bool) {
+        guard acceptsEffectInput else {
+            lastSampledMouseLocation = nil
+            overlays.forEach { $0.renderer.particleSystem.resetHoldState() }
+            return (false, false, false)
+        }
+        let heldButton = heldClickButton()
+        let holdActive = cachedSettings.holdParticlesEnabled && cachedSettings.holdParticlesRate > 0
+        let dragging = (NSEvent.pressedMouseButtons & 0b111) != 0
+        let wantTrail = cachedSettings.trailAlwaysVisible || dragging
+        let wantMoveShards = !cachedSettings.shardsOnlyWhenHolding || dragging
+
+        if wantTrail || wantMoveShards {
+            let point = NSEvent.mouseLocation
+            if point != lastSampledMouseLocation {
+                let previousPoint = lastSampledMouseLocation
+                lastSampledMouseLocation = point
+                if let routed = overlay(containing: point) {
+                    var seedFrom: SIMD2<Float>?
+                    var seedTime: Double?
+                    if wantTrail,
+                       routed.overlay.renderer.particleSystem.trail.isEmpty,
+                       let prev = previousPoint,
+                       let prevRouted = overlay(containing: prev),
+                       prevRouted.overlay === routed.overlay {
+                        let dist = simd_distance(prevRouted.localPoint, routed.localPoint)
+                        if dist > ParticleSystem.minTrailMoveEpsilon && dist <= 200 {
+                            seedFrom = prevRouted.localPoint
+                            seedTime = now - min(currentRenderInterval, 0.05)
+                        }
+                    }
+                    routed.overlay.renderer.particleSystem.addPointerSample(
+                        at: routed.localPoint,
+                        emitTrail: wantTrail,
+                        emitShards: wantMoveShards,
+                        button: heldButton ?? .left,
+                        seedFrom: seedFrom,
+                        seedTime: seedTime
+                    )
+                }
+            }
+        } else {
+            lastSampledMouseLocation = nil
+        }
+
+        if holdActive, let button = heldButton {
+            let point = NSEvent.mouseLocation
+            let routed = overlay(containing: point)
+            for ov in overlays {
+                if let routed, ov === routed.overlay {
+                    ov.renderer.particleSystem.updateHoldShards(
+                        at: routed.localPoint,
+                        button: button,
+                        now: now
+                    )
+                } else {
+                    ov.renderer.particleSystem.resetHoldState()
+                }
+            }
+        } else {
+            overlays.forEach { $0.renderer.particleSystem.resetHoldState() }
+        }
+        return (wantTrail, wantMoveShards, holdActive && heldButton != nil)
     }
 
     /// Update the driver if the effect refresh rate changed while it is
@@ -989,41 +865,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ///  - showInFullscreen=false: when a fullscreen app is active, hide + stop
     ///    rendering so no GPU work happens behind it; resume on desktop.
     private func updateFullscreenState() {
-        guard let renderer else { return }
-        // When we always keep the overlay over fullscreen apps (the default),
-        // there is nothing to hide or resume — skip the window-list polling.
-        if renderer.settings.showInFullscreen { return }
-        let fullscreen = isFullscreenAppActive()
-        if fullscreen == lastFullscreenState { return }
-        lastFullscreenState = fullscreen
-
-        if fullscreen {
-            fullscreenHidden = true
-            stopRenderTimer()
-            typingMonitor?.stop()
-            lastSampledMouseLocation = nil
-            // Drop queued clicks/trails: they were made while the effect was
-            // intentionally invisible and must not replay on the way out.
-            screenDirty = true
-            overlays.forEach { $0.renderer.particleSystem.clear() }
-            overlays.forEach { $0.window.alphaValue = 0 }
-            overlays.forEach { $0.window.orderOut(nil) }
-        } else {
-            fullscreenHidden = false
-            // The screenshot UI still owns the window stack; restore when it
-            // exits via setOverlaysHiddenForScreenshotUI(false).
-            guard !screenshotUIMonitor.isActive else { return }
-            lastSampledMouseLocation = NSEvent.mouseLocation
-            startRenderTimer()
-            syncMotionWakeMonitor()
-            syncTypingMonitor()
-            overlays.forEach {
-                $0.window.alphaValue = 1
-                $0.window.level = Self.overlayWindowLevel
-                $0.window.orderFrontRegardless()
+        guard !overlays.isEmpty else { return }
+        if cachedSettings.showInFullscreen {
+            lastFullscreenState = nil
+            if fullscreenHidden {
+                fullscreenHidden = false
+                syncOverlayVisibility()
             }
-            reapplyTransparency()
+            return
         }
+        let fullscreen = isFullscreenAppActive()
+        guard fullscreen != lastFullscreenState else { return }
+        lastFullscreenState = fullscreen
+        fullscreenHidden = fullscreen
+        syncOverlayVisibility()
     }
 
     /// Best-effort detection of whether the frontmost app has a fullscreen
@@ -1062,37 +917,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let now = CACurrentMediaTime()
         let elapsed = max(0.001, now - lastHUDUpdate)
         let prev = lastHUDCounters
-        func rate(_ current: Int, _ previous: Int) -> Int {
-            max(0, Int(Double(current - previous) / elapsed))
+        let current = hudCounters
+        func rate(_ nowVal: Int, _ previousVal: Int) -> Int {
+            max(0, Int(Double(nowVal - previousVal) / elapsed))
         }
         defer {
             lastHUDUpdate = now
-            lastHUDCounters = HUDCounters(
-                ticks: hudTicks, draws: hudDraws, pacerSkips: hudPacerSkips,
-                inFlightSkips: hudInFlightSkips, emptySkips: hudEmptySkips
-            )
+            lastHUDCounters = current
         }
 
-        // Visible-frame staleness: time since the last real draw. This is the
-        // metric that reflects perceived trail lag (sampling is always fresh;
-        // the SCREEN is only as old as the last draw).
         var drawAgeText = "n/a"
         if lastOverlayDrawTime > 0 {
             drawAgeText = String(format: "%.0f", (now - lastOverlayDrawTime) * 1000)
         }
-        let bloomState = renderer.map { $0.bloomEnabled ? "ON" : "OFF" } ?? "?"
+        let primaryRenderer = overlays.first?.renderer
+        let bloomState = primaryRenderer.map { $0.bloomEnabled ? "ON" : "OFF" } ?? "?"
         label.stringValue = String(
             format: "tick=%d/s draw=%d/s skip(pacer=%d inflight=%d empty=%d) deg=%d bloomRes=%.2f drawAge=%@ms | bloom=%@ trail=%d",
-            rate(hudTicks, prev.ticks),
-            rate(hudDraws, prev.draws),
-            rate(hudPacerSkips, prev.pacerSkips),
-            rate(hudInFlightSkips, prev.inFlightSkips),
-            rate(hudEmptySkips, prev.emptySkips),
+            rate(current.ticks, prev.ticks),
+            rate(current.draws, prev.draws),
+            rate(current.pacerSkips, prev.pacerSkips),
+            rate(current.inFlightSkips, prev.inFlightSkips),
+            rate(current.emptySkips, prev.emptySkips),
             drawPacer.degraded ? 1 : 0,
-            overlays.first?.renderer.bloomResolutionScale ?? 0.5,
+            primaryRenderer?.bloomResolutionScale ?? 0.5,
             drawAgeText,
             bloomState,
-            renderer?.particleSystem.trail.count ?? 0
+            primaryRenderer?.particleSystem.trail.count ?? 0
         )
     }
 

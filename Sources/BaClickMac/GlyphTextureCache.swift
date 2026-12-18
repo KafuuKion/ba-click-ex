@@ -33,7 +33,7 @@ enum TypingFontPreset: String, CaseIterable {
 
         var base: NSFont?
         switch name {
-        case "", TypingFontPreset.system.rawValue:
+        case TypingFontPreset.system.rawValue:
             base = NSFont.systemFont(ofSize: clampedSize, weight: weight)
         case TypingFontPreset.monospaced.rawValue:
             base = NSFont.monospacedSystemFont(ofSize: clampedSize, weight: weight)

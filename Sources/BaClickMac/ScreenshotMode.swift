@@ -34,8 +34,6 @@ final class ScreenshotUIMonitor {
     /// picker never snapshots them; leftover layer-24 after the session
     /// must not extend this.
     static let uiStartupGraceSec: TimeInterval = 0.6
-    /// ⌘⇧3/4/5/6 is seen slightly before the CLI process. Arm hide this long.
-    static let hotkeyGraceSec: TimeInterval = 1.0
 
     /// Idle poll interval (20 Hz): `proc_listallpids` + PID-diffing cache
     /// costs ~0.01% CPU and catches capture starts within ~50 ms; ⌘⇧ bumps to 50 Hz.
@@ -43,6 +41,14 @@ final class ScreenshotUIMonitor {
     static let activePollInterval: TimeInterval = 0.02
     /// Matches `Screenshot.app` executable (`kinfo_proc.kp_proc.p_comm`).
     static let screenshotLauncherProcessName = "Screenshot"
+
+    private struct WindowCandidate {
+        let pid: Int
+        let layer: Int
+        let onscreen: Bool
+        let alpha: Double
+        let owner: String?
+    }
 
     private enum CaptureRole: UInt8 {
         case other
@@ -60,7 +66,6 @@ final class ScreenshotUIMonitor {
     private var fastPollUntil: TimeInterval = 0
     private var flagsMonitor: Any?
     private var uiSeenAt: TimeInterval?
-    private var hotkeyArmedUntil: TimeInterval = 0
     private let ownPID = Int(getpid())
     private var pidBundleCache: [pid_t: String?] = [:]
 
@@ -122,11 +127,10 @@ final class ScreenshotUIMonitor {
             uiSeenAt = nil
         }
         let recentlyStarted = uiSeenAt.map { now - $0 < Self.uiStartupGraceSec } ?? false
-        let hotkeyArmed = now < hotkeyArmedUntil
 
-        // Fast idle exit: no capture process, no armed hotkey, and not currently
-        // active -> skip WindowServer IPC and LaunchServices completely.
-        if !cliRunning && !uiRunning && !hotkeyArmed && !isActive {
+        // Fast idle exit: no capture process and not currently active ->
+        // skip WindowServer IPC and LaunchServices completely.
+        if !cliRunning && !uiRunning && !isActive {
             if !pidBundleCache.isEmpty {
                 pidBundleCache.removeAll(keepingCapacity: true)
             }
@@ -141,16 +145,13 @@ final class ScreenshotUIMonitor {
         scheduleTimer(interval: Self.activePollInterval, tolerance: 0.005)
 
         let active: Bool
-        if cliRunning || recentlyStarted || hotkeyArmed {
+        if cliRunning || recentlyStarted {
             active = true
         } else {
             let candidates = copyHighLayerCandidateWindows()
-            active = Self.isScreenshotUIActive(
+            active = Self.isCaptureCandidateActive(
                 in: candidates,
                 uiProcessRunning: uiRunning,
-                cliProcessRunning: false,
-                uiProcessRecentlyStarted: false,
-                hotkeyArmed: false,
                 bundleIDForPID: { [weak self] pid in
                     self?.cachedBundleID(for: pid)
                 }
@@ -174,7 +175,7 @@ final class ScreenshotUIMonitor {
     /// Reads on-screen windows via CoreFoundation without bridging every
     /// desktop/app window into Swift dictionaries, keeping only candidates
     /// above `lingeringMaxLayer`.
-    private func copyHighLayerCandidateWindows() -> [[String: Any]] {
+    private func copyHighLayerCandidateWindows() -> [WindowCandidate] {
         guard let cfList = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
@@ -190,7 +191,7 @@ final class ScreenshotUIMonitor {
         let pidKey = Unmanaged.passUnretained(kCGWindowOwnerPID).toOpaque()
         let ownerKey = Unmanaged.passUnretained(kCGWindowOwnerName).toOpaque()
 
-        var candidates: [[String: Any]] = []
+        var candidates: [WindowCandidate] = []
         for index in 0..<count {
             guard let rawPtr = CFArrayGetValueAtIndex(cfList, index) else { continue }
             let dict = unsafeBitCast(rawPtr, to: CFDictionary.self)
@@ -217,16 +218,10 @@ final class ScreenshotUIMonitor {
             let pid = (unsafeBitCast(pidVal, to: CFNumber.self) as NSNumber).intValue
             guard pid != ownPID else { continue }
 
-            var entry: [String: Any] = [
-                kCGWindowOwnerPID as String: pid,
-                kCGWindowLayer as String: layer,
-                kCGWindowIsOnscreen as String: onscreen,
-                kCGWindowAlpha as String: alpha
-            ]
-            if let ownerVal = CFDictionaryGetValue(dict, ownerKey) {
-                entry[kCGWindowOwnerName as String] = unsafeBitCast(ownerVal, to: CFString.self) as String
+            let owner = CFDictionaryGetValue(dict, ownerKey).map {
+                unsafeBitCast($0, to: CFString.self) as String
             }
-            candidates.append(entry)
+            candidates.append(WindowCandidate(pid: pid, layer: layer, onscreen: onscreen, alpha: alpha, owner: owner))
         }
         return candidates
     }
@@ -281,18 +276,11 @@ final class ScreenshotUIMonitor {
             guard pid > 0 else { continue }
             let role: CaptureRole
             if let cached = seenPIDs[pid] {
-                if cached.role == .retry1 {
-                    let resolved = classifyProcess(pid: pid) ?? .other
-                    role = resolved
-                    seenPIDs[pid] = (role, gen)
-                } else {
-                    role = cached.role
-                    seenPIDs[pid] = (role, gen)
-                }
+                role = cached.role == .retry1 ? (classifyProcess(pid: pid) ?? .other) : cached.role
             } else {
                 role = classifyProcess(pid: pid) ?? .retry1
-                seenPIDs[pid] = (role, gen)
             }
+            seenPIDs[pid] = (role, gen)
             switch role {
             case .cli: cliRunning = true
             case .ui: uiRunning = true
@@ -306,18 +294,25 @@ final class ScreenshotUIMonitor {
         return (cliRunning, uiRunning)
     }
 
-    static func detectCaptureProcesses(in names: [String]) -> (cliRunning: Bool, uiRunning: Bool) {
-        var cliRunning = false
-        var uiRunning = false
-        for name in names {
-            if name == screencaptureProcessName {
-                cliRunning = true
-            } else if name == screencaptureUIProcessName || name == screenshotLauncherProcessName {
-                uiRunning = true
+    private static func isCaptureCandidateActive(
+        in windows: [WindowCandidate],
+        uiProcessRunning: Bool,
+        bundleIDForPID: (pid_t) -> String?
+    ) -> Bool {
+        for window in windows {
+            guard window.onscreen, window.alpha > 0, window.layer > lingeringMaxLayer else { continue }
+            if isCaptureOwner(name: window.owner, bundleID: nil), window.owner != screencaptureProcessName {
+                return true
             }
-            if cliRunning && uiRunning { break }
+            let bundleID = bundleIDForPID(pid_t(window.pid))
+            guard isCaptureOwner(name: window.owner, bundleID: bundleID) else { continue }
+            if window.owner == screencaptureProcessName && !isCaptureAgent(bundleID: bundleID) {
+                if uiProcessRunning { return true }
+                continue
+            }
+            return true
         }
-        return (cliRunning, uiRunning)
+        return false
     }
 
     /// Pure predicate (unit-tested).
@@ -326,35 +321,24 @@ final class ScreenshotUIMonitor {
         uiProcessRunning: Bool,
         cliProcessRunning: Bool = false,
         uiProcessRecentlyStarted: Bool = false,
-        hotkeyArmed: Bool = false,
         bundleIDForPID: (pid_t) -> String? = {
             NSRunningApplication(processIdentifier: $0)?.bundleIdentifier
         }
     ) -> Bool {
-        if cliProcessRunning || uiProcessRecentlyStarted || hotkeyArmed {
+        if cliProcessRunning || uiProcessRecentlyStarted {
             return true
         }
-        for window in windows {
-            let onscreen = window[kCGWindowIsOnscreen as String] as? Bool ?? true
-            let alpha = window[kCGWindowAlpha as String] as? Double ?? 1
-            let layer = window[kCGWindowLayer as String] as? Int ?? 0
-            guard onscreen, alpha > 0, layer > lingeringMaxLayer else { continue }
-            guard let pid = window[kCGWindowOwnerPID as String] as? Int else { continue }
-            let owner = window[kCGWindowOwnerName as String] as? String
-            if isCaptureOwner(name: owner, bundleID: nil), owner != screencaptureProcessName {
-                return true
-            }
-            let bundleID = bundleIDForPID(pid_t(pid))
-            guard isCaptureOwner(name: owner, bundleID: bundleID) else { continue }
-            if owner == screencaptureProcessName && !isCaptureAgent(bundleID: bundleID) {
-                // Stuck CLI shield after a crashed agent: ignore unless the
-                // UI agent (or the CLI process, handled above) is alive.
-                if uiProcessRunning { return true }
-                continue
-            }
-            return true
+        let candidates = windows.compactMap { window -> WindowCandidate? in
+            guard let pid = window[kCGWindowOwnerPID as String] as? Int else { return nil }
+            return WindowCandidate(
+                pid: pid,
+                layer: window[kCGWindowLayer as String] as? Int ?? 0,
+                onscreen: window[kCGWindowIsOnscreen as String] as? Bool ?? true,
+                alpha: window[kCGWindowAlpha as String] as? Double ?? 1,
+                owner: window[kCGWindowOwnerName as String] as? String
+            )
         }
-        return false
+        return isCaptureCandidateActive(in: candidates, uiProcessRunning: uiProcessRunning, bundleIDForPID: bundleIDForPID)
     }
 
     static func isCaptureOwner(name: String?, bundleID: String?) -> Bool {
@@ -378,48 +362,5 @@ final class ScreenshotUIMonitor {
     static func isCaptureAgent(bundleID: String?) -> Bool {
         guard let bundleID else { return false }
         return bundleID == screencaptureUIBundleID || bundleID == screenshotLauncherBundleID
-    }
-
-    /// ⌘⇧3/4/5/6 and the Control (clipboard) variants.
-    static func isScreenshotHotkey(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown else { return false }
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let capture: NSEvent.ModifierFlags = [.command, .shift]
-        let clipboard = capture.union(.control)
-        guard flags == capture || flags == clipboard else { return false }
-        guard let chars = event.charactersIgnoringModifiers else { return false }
-        return chars == "3" || chars == "4" || chars == "5" || chars == "6"
-    }
-
-    /// The CLI tool is not an `NSRunningApplication`. Scan process names.
-    static func isScreencaptureCLIRunning(names: [String]? = nil) -> Bool {
-        (names ?? runningProcessNames()).contains { $0 == screencaptureProcessName }
-    }
-
-    static func runningProcessNames() -> [String] {
-        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
-        var size = 0
-        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 0 else { return [] }
-        let capacity = size + size / 4
-        let raw = UnsafeMutableRawPointer.allocate(
-            byteCount: capacity,
-            alignment: MemoryLayout<kinfo_proc>.alignment
-        )
-        defer { raw.deallocate() }
-        var used = capacity
-        guard sysctl(&mib, 3, raw, &used, nil, 0) == 0, used > 0 else { return [] }
-        let count = used / MemoryLayout<kinfo_proc>.stride
-        let procs = raw.assumingMemoryBound(to: kinfo_proc.self)
-        var names: [String] = []
-        names.reserveCapacity(count)
-        for i in 0..<count {
-            withUnsafePointer(to: procs[i].kp_proc.p_comm) { commPtr in
-                let cStr = UnsafeRawPointer(commPtr).assumingMemoryBound(to: CChar.self)
-                if cStr[0] != 0 {
-                    names.append(String(cString: cStr))
-                }
-            }
-        }
-        return names
     }
 }

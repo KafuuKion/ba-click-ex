@@ -18,9 +18,9 @@ final class MouseMonitor {
     /// Middle button click (button 3).
     var onMiddleMouseDown: ((NSPoint) -> Void)?
     /// Held button dragging (wake signal for the render loop while idle).
-    var onMouseDrag: ((NSPoint) -> Void)?
+    var onMouseDrag: (() -> Void)?
     /// Plain mouse move, no button (wake signal while idle when "always visible").
-    var onMouseMove: ((NSPoint) -> Void)?
+    var onMouseMove: (() -> Void)?
 
     private var clickMonitor: Any?
     private var motionMonitor: Any?
@@ -74,9 +74,9 @@ final class MouseMonitor {
             guard let self else { return }
             switch event.type {
             case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-                self.onMouseDrag?(.zero)
+                self.onMouseDrag?()
             case .mouseMoved:
-                self.onMouseMove?(.zero)
+                self.onMouseMove?()
             default:
                 break
             }

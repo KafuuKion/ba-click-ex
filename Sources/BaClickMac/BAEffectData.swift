@@ -99,8 +99,6 @@ enum BAEffect {
     /// constant logical-point scale (1.0) ensures physical rendered size scales
     /// with the display's logical scaling rather than staying locked to physical height.
     static let referenceWidth: Float = 1920
-    static let referenceHeight: Float = 1080
-    static let logicalPointScale: Float = 1.0
     static let worldToReferencePixels: Float = 540
     static let shardLocalScale: Float = 0.3078824
     static let shardUnit = worldToReferencePixels * shardLocalScale
@@ -143,11 +141,6 @@ enum BAEffect {
         static let angularVelocityMultiplier: Float = 11.170107
         static let rotationDirection: Float = -1
         static let bandToOuterRadius: Float = 0.0598573766034603
-        static let widthStart: Float = 1
-        static let widthEnd: Float = 1
-        static let dissolveDirection: Float = 1
-        static let radialSamples = 8
-        static let arcSamples = 96
         static let textureUvMin: Float = 0.0005
         static let textureUvMax: Float = 0.9995
         static let hdrIntensity: Float = 5.992157
@@ -172,8 +165,6 @@ enum BAEffect {
         static let hdrIntensity: Float = 5.992157
         static let startColor = SIMD3<Float>(0.5377358, 0.5377358, 0.5377358)
         static let clickCount = 4
-        static let clickLifetimeMinMs: Float = 600
-        static let clickLifetimeMaxMs: Float = 700
         static let clickRadius: Float = 0.3 * shardUnit
         static let clickSpeedMin: Float = 0.3 * shardUnit
         static let clickSpeedMax: Float = 0.4 * shardUnit
@@ -199,17 +190,6 @@ enum BAEffect {
             [0.6617685, 89.99, 185.99, 240.99],
             [0.8264744, 94.99, 196.99, 255],
             [1, 94.99, 196.99, 255]
-        ]
-        static let alphaKeys: [[Float]] = [
-            [0, 1],
-            [0.2882429, 1],
-            [0.3647059, 0],
-            [0.4705882, 1],
-            [0.5735256, 0],
-            [0.6676432, 1],
-            [0.7558862, 0],
-            [0.8529488, 1],
-            [1, 1]
         ]
     }
 

@@ -82,9 +82,9 @@ func testParticleSystem() {
 
     let psLife = ParticleSystem()
     psLife.setViewportHeight(1080)
-    psLife.diskLifetimeMs = 80
-    psLife.ringLifetimeMs = 80
-    psLife.clickShardLifetimeMs = 200
+    psLife.settings.diskLifetimeMs = 80
+    psLife.settings.ringLifetimeMs = 80
+    psLife.settings.clickShardLifetimeMs = 200
     psLife.addClick(at: SIMD2(8, 8))
     psLife.update(now: 3000)
     expect(
@@ -159,14 +159,14 @@ func testParticleSystem() {
     let blue = WeightedColor(hex: "#0000FF", probability: 100)
     let psColor = ParticleSystem()
     psColor.setViewportHeight(1080)
-    psColor.diskColorMode = TrailColorMode.random.rawValue
-    psColor.ringColorMode = TrailColorMode.random.rawValue
-    psColor.glowColorMode = TrailColorMode.random.rawValue
-    psColor.particleColorMode = ParticleColorMode.random.rawValue
-    psColor.diskPalette = [red]
-    psColor.ringPalette = [green]
-    psColor.glowPalette = [blue]
-    psColor.particlePalette = [red]
+    psColor.settings.diskColorMode = TrailColorMode.random.rawValue
+    psColor.settings.ringColorMode = TrailColorMode.random.rawValue
+    psColor.settings.glowColorMode = TrailColorMode.random.rawValue
+    psColor.settings.particleColorMode = ParticleColorMode.random.rawValue
+    psColor.settings.diskPalette = [red]
+    psColor.settings.ringPalette = [green]
+    psColor.settings.glowPalette = [blue]
+    psColor.settings.particlePalette = [red]
     psColor.colorRoll = { 0.1 }
     psColor.addClick(at: SIMD2(4, 4))
     psColor.update(now: 5000)
@@ -177,10 +177,10 @@ func testParticleSystem() {
 
     let psTrail = ParticleSystem()
     psTrail.setViewportHeight(1080)
-    psTrail.trailColorMode = TrailColorMode.random.rawValue
-    psTrail.glowColorMode = TrailColorMode.random.rawValue
-    psTrail.trailPalette = [red, green]
-    psTrail.glowPalette = [red, green]
+    psTrail.settings.trailColorMode = TrailColorMode.random.rawValue
+    psTrail.settings.glowColorMode = TrailColorMode.random.rawValue
+    psTrail.settings.trailPalette = [red, green]
+    psTrail.settings.glowPalette = [red, green]
     psTrail.colorRoll = { 0.1 }
     psTrail.addTrailPoint(at: SIMD2(0, 0))
     expect(psTrail.trail[0].tint != nil && approx(psTrail.trail[0].tint!.x, 255), "first trail point picks by weight")
@@ -204,16 +204,16 @@ func testParticleSystem() {
 
     let psHue = ParticleSystem()
     psHue.setViewportHeight(1080)
-    psHue.trailColorMode = TrailColorMode.randomHue.rawValue
-    psHue.glowColorMode = TrailColorMode.randomHue.rawValue
-    psHue.diskColorMode = TrailColorMode.randomHue.rawValue
-    psHue.ringColorMode = TrailColorMode.randomHue.rawValue
-    psHue.trailHueStride = 1
-    psHue.glowHueStride = 1
-    psHue.trailHueSaturation = 0.72
-    psHue.trailHueValue = 1
-    psHue.glowHueSaturation = 0.72
-    psHue.glowHueValue = 1
+    psHue.settings.trailColorMode = TrailColorMode.randomHue.rawValue
+    psHue.settings.glowColorMode = TrailColorMode.randomHue.rawValue
+    psHue.settings.diskColorMode = TrailColorMode.randomHue.rawValue
+    psHue.settings.ringColorMode = TrailColorMode.randomHue.rawValue
+    psHue.settings.trailHueStride = 1
+    psHue.settings.glowHueStride = 1
+    psHue.settings.trailHueSaturation = 0.72
+    psHue.settings.trailHueValue = 1
+    psHue.settings.glowHueSaturation = 0.72
+    psHue.settings.glowHueValue = 1
     psHue.colorRoll = { 0 }
     psHue.addTrailPoint(at: SIMD2(0, 0))
     psHue.colorRoll = { 0.5 }
@@ -229,14 +229,14 @@ func testParticleSystem() {
     var hueRolls: [Float] = [0, 0.5, 0, 0.5]
     let psSmooth = ParticleSystem()
     psSmooth.setViewportHeight(1080)
-    psSmooth.trailColorMode = TrailColorMode.randomHue.rawValue
-    psSmooth.glowColorMode = TrailColorMode.randomHue.rawValue
-    psSmooth.trailHueStride = 8
-    psSmooth.glowHueStride = 8
-    psSmooth.trailHueSaturation = 0.72
-    psSmooth.trailHueValue = 1
-    psSmooth.glowHueSaturation = 0.72
-    psSmooth.glowHueValue = 1
+    psSmooth.settings.trailColorMode = TrailColorMode.randomHue.rawValue
+    psSmooth.settings.glowColorMode = TrailColorMode.randomHue.rawValue
+    psSmooth.settings.trailHueStride = 8
+    psSmooth.settings.glowHueStride = 8
+    psSmooth.settings.trailHueSaturation = 0.72
+    psSmooth.settings.trailHueValue = 1
+    psSmooth.settings.glowHueSaturation = 0.72
+    psSmooth.settings.glowHueValue = 1
     psSmooth.colorRoll = {
         hueRolls.isEmpty ? 0 : hueRolls.removeFirst()
     }
@@ -262,8 +262,8 @@ func testParticleSystem() {
 
     let psSoft = ParticleSystem()
     psSoft.setViewportHeight(1080)
-    psSoft.trailColorMode = TrailColorMode.randomHue.rawValue
-    psSoft.trailHueStride = 1
+    psSoft.settings.trailColorMode = TrailColorMode.randomHue.rawValue
+    psSoft.settings.trailHueStride = 1
     psSoft.colorRoll = { 0 }
     psSoft.addTrailPoint(at: SIMD2(0, 0))
     expect(
@@ -455,15 +455,15 @@ func testSettingsStore() {
 // MARK: - L10n
 
 func testL10n() {
-    expect(L10n.strings.isEmpty == false, "L10n has strings")
-    for (key, pair) in L10n.strings {
-        expect(!pair.zh.isEmpty, "L10n zh non-empty: \(key)")
-        expect(!pair.en.isEmpty, "L10n en non-empty: \(key)")
+    expect(L10n.entries.isEmpty == false, "L10n has entries")
+    for (key, entry) in L10n.entries {
+        expect(!entry.zh.isEmpty, "L10n zh non-empty: \(key)")
+        expect(!entry.en.isEmpty, "L10n en non-empty: \(key)")
     }
     expect(!L10n.t("quit").isEmpty, "L10n.t returns non-empty")
     // The two variants must actually differ (real translation, not a no-op).
-    for (key, pair) in L10n.strings where key != "panelTitle" {
-        expect(pair.zh != pair.en, "L10n zh/en differ: \(key)")
+    for (key, entry) in L10n.entries where key != "panelTitle" {
+        expect(entry.zh != entry.en, "L10n zh/en differ: \(key)")
     }
 }
 
@@ -491,10 +491,10 @@ func testVersionCompare() {
 }
 
 func testAppInfoVersion() {
-    expect(AppInfo.fallbackVersion == "2.4.0", "fallbackVersion is the current fork release")
-    expect(UpdateManager.normalizeVersion(AppInfo.fallbackVersion) == [2, 4, 0], "fallbackVersion is three-part")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "2.3.1") == 1, "2.4.0 is after 2.3.1")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "1.0.0") == 1, "2.4.0 is after upstream 1.0.0")
+    expect(AppInfo.fallbackVersion == "2.5.0", "fallbackVersion is the current fork release")
+    expect(UpdateManager.normalizeVersion(AppInfo.fallbackVersion) == [2, 5, 0], "fallbackVersion is three-part")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "2.4.0") == 1, "2.5.0 is after 2.4.0")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "1.0.0") == 1, "2.5.0 is after upstream 1.0.0")
     expect(AppInfo.repoURL.absoluteString.contains("KafuuKion/ba-click-mac"), "repo URL is this fork")
     expect(AppInfo.releasesURL.absoluteString.contains("KafuuKion/ba-click-mac"), "releases URL is this fork")
     expect(AppInfo.latestReleaseAPI.absoluteString.contains("KafuuKion/ba-click-mac"), "latest-release API is this fork")
@@ -504,12 +504,10 @@ func testAppInfoVersion() {
 // MARK: - L10n Japanese + language override
 
 func testL10nJapanese() {
-    // Every zh/en key must have a Japanese translation.
-    for (key, pair) in L10n.strings {
-        let ja = L10n.ja[key]
-        expect(ja != nil, "L10n ja key exists: \(key)")
-        expect(!(ja ?? "").isEmpty, "L10n ja non-empty: \(key)")
-        expect(ja != pair.en, "L10n ja differs from en: \(key)")
+    // Every key must have a Japanese translation distinct from English.
+    for (key, entry) in L10n.entries {
+        expect(!entry.ja.isEmpty, "L10n ja non-empty: \(key)")
+        expect(entry.ja != entry.en, "L10n ja differs from en: \(key)")
     }
     // Explicit overrides dispatch correctly (system default untouched).
     L10n.language = .ja
@@ -647,7 +645,7 @@ func testScreenGeometryRouting() {
     // Local conversion subtracts the display origin — under the old
     // single-overlay math, secondary-display clicks stayed offset by the
     // main screen's frame.
-    let local = ScreenGeometry.shared.convert(NSPoint(x: 2000, y: 500), in: right)
+    let local = ScreenGeometry.convert(NSPoint(x: 2000, y: 500), in: right)
     expect(local.x == 80 && local.y == 500, "routing: local point subtracts the display origin")
 }
 
@@ -823,15 +821,6 @@ func testScreenshotUIMonitor() {
         ),
         "screenshot UI: UI agent startup grace hides overlays before its window"
     )
-    expect(
-        ScreenshotUIMonitor.isScreenshotUIActive(
-            in: [],
-            uiProcessRunning: false,
-            hotkeyArmed: true,
-            bundleIDForPID: { _ in nil }
-        ),
-        "screenshot UI: capture hotkey arms hide before the CLI starts"
-    )
 
     // The CLI shield plus a running UI agent is the early-start signal: the
     // agent's own toolbar appears about half a second later.
@@ -904,14 +893,6 @@ func testScreenshotUIMonitor() {
         ),
         "screenshot UI: Chinese-named capture window is active"
     )
-    expect(
-        ScreenshotUIMonitor.isScreencaptureCLIRunning(names: ["screencapture"]),
-        "screenshot UI: CLI name probe matches screencapture"
-    )
-    expect(
-        !ScreenshotUIMonitor.isScreencaptureCLIRunning(names: ["Finder", "screencaptureui"]),
-        "screenshot UI: CLI name probe ignores the UI agent"
-    )
 
     // Regression: after the UI closes the agent keeps a layer-24 window on
     // screen for seconds. That must not keep the overlays hidden.
@@ -968,35 +949,6 @@ func testScreenshotUIMonitor() {
         "capture-hide level is below the live overlay"
     )
 
-    if let four = NSEvent.keyEvent(
-        with: .keyDown,
-        location: .zero,
-        modifierFlags: [.command, .shift],
-        timestamp: 0,
-        windowNumber: 0,
-        context: nil,
-        characters: "4",
-        charactersIgnoringModifiers: "4",
-        isARepeat: false,
-        keyCode: 21
-    ) {
-        expect(ScreenshotUIMonitor.isScreenshotHotkey(four), "screenshot UI: ⌘⇧4 is a capture hotkey")
-    }
-    if let plain = NSEvent.keyEvent(
-        with: .keyDown,
-        location: .zero,
-        modifierFlags: [.command],
-        timestamp: 0,
-        windowNumber: 0,
-        context: nil,
-        characters: "4",
-        charactersIgnoringModifiers: "4",
-        isARepeat: false,
-        keyCode: 21
-    ) {
-        expect(!ScreenshotUIMonitor.isScreenshotHotkey(plain), "screenshot UI: ⌘4 alone is not a capture hotkey")
-    }
-
     var bundleLookups = 0
     expect(
         !ScreenshotUIMonitor.isScreenshotUIActive(
@@ -1031,13 +983,6 @@ func testScreenshotUIMonitor() {
         "screenshot UI: name-matched capture windows are active"
     )
     expect(nameMatchedLookups == 0, "screenshot UI: 0 bundle lookups for name-matched capture windows")
-
-    let procNames = ScreenshotUIMonitor.runningProcessNames()
-    expect(!procNames.isEmpty, "screenshot UI: sysctl runningProcessNames returns processes")
-    expect(
-        procNames.contains(ProcessInfo.processInfo.processName),
-        "screenshot UI: sysctl runningProcessNames includes current process"
-    )
 }
 
 // MARK: - Up-to-date label formatting (pure)
@@ -1338,17 +1283,6 @@ func testThemeSampler() {
     expect(ThemeSampler.pickId(assets: [a, b], roll: 0.2) == "a", "roll inside first weight")
     expect(ThemeSampler.pickId(assets: [a, b], roll: 0.3) == "b", "roll into second weight")
     expect(ThemeSampler.pickId(assets: [off, a, b], roll: 0.2) == "a", "disabled assets are skipped")
-    expect(approx(ThemeSampler.sizeMultiplier(for: "a", assets: [a, b]), 2.5), "250% is 2.5x triangleScale")
-    expect(approx(ThemeSampler.sizeMultiplier(for: "zero", assets: [zero]), 0.5), "50% size")
-    expect(approx(ThemeSampler.sizeMultiplier(for: "off", assets: [off]), 1), "disabled id falls back to 1")
-    expect(approx(ThemeSampler.sizeMultiplier(for: nil, assets: [a]), 1), "nil id is triangle size")
-    expect(ThemeSampler.isUsable("a", assets: [a, b]), "enabled asset is usable")
-    expect(!ThemeSampler.isUsable("off", assets: [off]), "disabled asset is not usable")
-    expect(!ThemeSampler.isUsable(nil, assets: [a]), "nil is not usable")
-
-    let base = ParticleSystem.shardDrawSize(spawnedSize: 10, progress: 0.5, triangleScale: 2)
-    let scaled = base * ThemeSampler.sizeMultiplier(for: "a", assets: [a])
-    expect(approx(scaled, base * 2.5), "SVG size iterates off triangleScale")
 }
 
 func testThemeLibraryAndSpawn() {
@@ -1384,11 +1318,10 @@ func testThemeLibraryAndSpawn() {
     expect(store.model.themeAssets[0].enabled == false, "theme enabled writes through")
     store.themeBinding(importedId, \.rotationDegrees).wrappedValue = 90
     expect(approx(store.model.themeAssets[0].rotationDegrees, 90), "theme rotation writes through")
-    expect(approx(ThemeSampler.rotationRadians(for: importedId, assets: store.model.themeAssets), .pi / 2), "90 degrees is pi/2")
 
     let ps = ParticleSystem()
     ps.setViewportHeight(1080)
-    ps.themeAssets = [
+    ps.settings.themeAssets = [
         ThemeAsset(id: "star", storedName: "star.svg", displayName: "star", enabled: true, probability: 100, sizePercent: 100)
     ]
     ps.themePickRoll = { 0.1 }
@@ -1397,7 +1330,7 @@ func testThemeLibraryAndSpawn() {
     expect(ps.shards.allSatisfy { $0.themeId == "star" }, "enabled SVG replaces triangle shards")
 
     ps.clear()
-    ps.themeAssets[0].enabled = false
+    ps.settings.themeAssets[0].enabled = false
     ps.addClick(at: SIMD2(10, 10))
     ps.update(now: 2000)
     expect(ps.shards.allSatisfy { $0.themeId == nil }, "all disabled falls back to triangle")
@@ -1457,12 +1390,6 @@ func testEffectColoring() {
     expect(fromRandom != nil && approx(fromRandom!.y, 255), "random mode picks a set color")
     expect(EffectColoring.shardTint(mode: "random", colorHex: "#FF0000", palette: [], roll: 0.1) == nil, "empty palette falls back")
 
-    let original = SIMD3<Float>(0, 160, 255)
-    let solid = EffectColoring.trailColor(mode: "solid", headHex: "#FF0000", tailHex: "#0000FF", original: original, t: 0.5)
-    expect(approx(solid.x, 255), "solid trail uses head color")
-    let mid = EffectColoring.trailColor(mode: "gradient", headHex: "#FF0000", tailHex: "#0000FF", original: original, t: 0.5)
-    expect(approx(mid.x, 127.5, 1) && approx(mid.z, 127.5, 1), "gradient trail interpolates")
-
     expect(EffectColoring.shardAlpha(progress: 0.4, flicker: true) < 0.5, "original flicker dips")
     expect(EffectColoring.shardAlpha(progress: 0.4, flicker: false) > 0.5, "steady fade stays opaque at mid-life")
     expect(
@@ -1474,14 +1401,6 @@ func testEffectColoring() {
         "short sparkle window still holds the intro"
     )
 
-    let diskSolid = EffectColoring.partColor(
-        mode: "solid",
-        startHex: "#FF0000",
-        endHex: "#0000FF",
-        original: SIMD3(255, 255, 255),
-        t: 0.5
-    )
-    expect(approx(diskSolid.x, 255) && approx(diskSolid.z, 0), "solid part color uses start")
     let glow = EffectColoring.bloomTints(mode: "original", startHex: "#FF0000", endHex: "#00FF00")
     expect(approx(glow.inner.x, 0.6) && approx(glow.inner.z, 1), "original glow tint is cyan")
     let glowSolid = EffectColoring.bloomTints(mode: "solid", startHex: "#FF0000", endHex: "#00FF00")
@@ -1761,18 +1680,18 @@ func testClickButtonColorAndHoldFeatures() {
     // 5. ParticleSystem.updateHoldShards (disabled, rate 0, rate 1, rate 5, maxCount cap, resetHoldState).
     let psHold = ParticleSystem()
     psHold.setViewportHeight(1080)
-    psHold.holdParticlesEnabled = false
+    psHold.settings.holdParticlesEnabled = false
     psHold.updateHoldShards(at: SIMD2(100, 100), button: .left, now: 1.0)
     psHold.updateHoldShards(at: SIMD2(100, 100), button: .left, now: 1.5)
     expect(psHold.shards.isEmpty, "hold shards disabled emits nothing")
 
-    psHold.holdParticlesEnabled = true
-    psHold.holdParticlesRate = 0
+    psHold.settings.holdParticlesEnabled = true
+    psHold.settings.holdParticlesRate = 0
     psHold.updateHoldShards(at: SIMD2(100, 100), button: .left, now: 2.0)
     psHold.updateHoldShards(at: SIMD2(100, 100), button: .left, now: 2.1)
     expect(psHold.shards.isEmpty, "hold shards rate=0 emits nothing")
 
-    psHold.holdParticlesRate = 1.0
+    psHold.settings.holdParticlesRate = 1.0
     psHold.updateHoldShards(at: SIMD2(100, 100), button: .left, now: 3.0)
     expect(psHold.shards.isEmpty, "first hold sample primes timer without burst")
     for step in 1...16 {
@@ -1782,8 +1701,8 @@ func testClickButtonColorAndHoldFeatures() {
 
     let psFast = ParticleSystem()
     psFast.setViewportHeight(1080)
-    psFast.holdParticlesEnabled = true
-    psFast.holdParticlesRate = 5.0
+    psFast.settings.holdParticlesEnabled = true
+    psFast.settings.holdParticlesRate = 5.0
     psFast.updateHoldShards(at: SIMD2(50, 50), button: .right, now: 10.0)
     for step in 1...50 {
         psFast.updateHoldShards(at: SIMD2(50, 50), button: .right, now: 10.0 + Double(step) * 0.1)
@@ -1799,18 +1718,18 @@ func testClickButtonColorAndHoldFeatures() {
     let psBtn = ParticleSystem()
     psBtn.setViewportHeight(1080)
     psBtn.colorRoll = { 0.25 }
-    psBtn.rightClickColor = ClickButtonColorConfig(
+    psBtn.settings.rightClickColor = ClickButtonColorConfig(
         action: ClickButtonAction.customColor.rawValue,
         colorMode: ClickOverrideColorMode.random.rawValue,
         palette: [WeightedColor(hex: "#123456", probability: 100)]
     )
-    psBtn.middleClickColor = ClickButtonColorConfig(
+    psBtn.settings.middleClickColor = ClickButtonColorConfig(
         action: ClickButtonAction.customColor.rawValue,
         colorMode: ClickOverrideColorMode.offset.rawValue,
         hueOffset: 90
     )
-    psBtn.particleColorMode = ParticleColorMode.single.rawValue
-    psBtn.particleColorHex = "#FF0000"
+    psBtn.settings.particleColorMode = ParticleColorMode.single.rawValue
+    psBtn.settings.particleColor = "#FF0000"
     psBtn.addClick(at: SIMD2(10, 10), button: .right)
     psBtn.addClick(at: SIMD2(20, 20), button: .middle)
     psBtn.update(now: 100)
@@ -1855,8 +1774,8 @@ func testClickShardSpreadAndLifetime() {
     // spread = 0 keeps click shards at default spawn radius and prevents outward travel.
     let psZeroSpread = ParticleSystem()
     psZeroSpread.setViewportHeight(1080)
-    psZeroSpread.shardScale = 1.0
-    psZeroSpread.clickShardSpreadScale = 0
+    psZeroSpread.settings.shardScale = 1.0
+    psZeroSpread.settings.clickShardSpreadScale = 0
     psZeroSpread.addClick(at: origin)
     psZeroSpread.update(now: 100.0)
     expect(
@@ -1874,8 +1793,8 @@ func testClickShardSpreadAndLifetime() {
     // spread = 3 spawns at default radius and reaches a further endpoint than spread = 1.
     let psWideSpread = ParticleSystem()
     psWideSpread.setViewportHeight(1080)
-    psWideSpread.shardScale = 1.0
-    psWideSpread.clickShardSpreadScale = 3.0
+    psWideSpread.settings.shardScale = 1.0
+    psWideSpread.settings.clickShardSpreadScale = 3.0
     psWideSpread.addClick(at: origin)
     psWideSpread.update(now: 100.0)
     expect(
@@ -1896,17 +1815,17 @@ func testClickShardSpreadAndLifetime() {
     // expires around ~200ms, while long lifetime (1300ms) moves slower and travels the same total distance.
     let psShortLife = ParticleSystem()
     psShortLife.setViewportHeight(1080)
-    psShortLife.shardScale = 1.0
-    psShortLife.clickShardSpreadScale = 1.0
-    psShortLife.clickShardLifetimeMs = 200
+    psShortLife.settings.shardScale = 1.0
+    psShortLife.settings.clickShardSpreadScale = 1.0
+    psShortLife.settings.clickShardLifetimeMs = 200
     psShortLife.addClick(at: origin)
     psShortLife.update(now: 200.0)
 
     let psLongLife = ParticleSystem()
     psLongLife.setViewportHeight(1080)
-    psLongLife.shardScale = 1.0
-    psLongLife.clickShardSpreadScale = 1.0
-    psLongLife.clickShardLifetimeMs = 1300
+    psLongLife.settings.shardScale = 1.0
+    psLongLife.settings.clickShardSpreadScale = 1.0
+    psLongLife.settings.clickShardLifetimeMs = 1300
     psLongLife.addClick(at: origin)
     psLongLife.update(now: 200.0)
 
@@ -1942,7 +1861,7 @@ func testClickShardSpreadAndLifetime() {
     // Trail shards are unaffected by click spread controls.
     let psTrail = ParticleSystem()
     psTrail.setViewportHeight(1080)
-    psTrail.clickShardSpreadScale = 0
+    psTrail.settings.clickShardSpreadScale = 0
     psTrail.addPointerSample(at: SIMD2(0, 0), emitTrail: true, emitShards: true)
     psTrail.addPointerSample(at: SIMD2(300, 0), emitTrail: true, emitShards: true)
     expect(!psTrail.shards.isEmpty, "trail shards spawn even when click spread = 0")
@@ -1956,10 +1875,6 @@ func testPerformanceRefactorPipelinesAndMonitors() {
     let scan1 = scMonitor.scanCaptureProcesses()
     let scan2 = scMonitor.scanCaptureProcesses()
     expect(scan1.cliRunning == scan2.cliRunning && scan1.uiRunning == scan2.uiRunning, "scanCaptureProcesses returns consistent state across cached passes")
-    expect(
-        ScreenshotUIMonitor.detectCaptureProcesses(in: ["Finder", "screencaptureui", "screencapture"]) == (true, true),
-        "detectCaptureProcesses identifies both capture agents"
-    )
 
     // MouseMonitor motion wake transitions.
     let mouseMonitor = MouseMonitor()
@@ -2195,6 +2110,7 @@ func testColorPresets() {
 func testLogicalPointScaling() {
     func spawnMetrics(viewportHeight: CGFloat) -> (shardDist: Float, shardSize: Float, ringRadius: Float) {
         let ps = ParticleSystem()
+        ps.settings.ringScale = 1.0
         ps.setViewportHeight(viewportHeight)
         ps.addClick(at: SIMD2(0, 0))
         ps.update(now: 1.0)
@@ -2326,9 +2242,6 @@ func testCaretLocatorValidation() {
         ),
         "editable web AXGroup is accepted"
     )
-    expect(CaretLocator.isChromiumOrElectron(bundleID: "com.google.Chrome"), "Chrome recognized")
-    expect(CaretLocator.isChromiumOrElectron(bundleID: "com.microsoft.VSCode"), "VS Code recognized")
-    expect(!CaretLocator.isChromiumOrElectron(bundleID: "com.apple.TextEdit"), "TextEdit not flagged as Chromium")
     expect(CaretLocator.classifyApp(bundleID: "com.google.Chrome", bundleURL: nil) == .chromiumBrowser, "Chrome classified as chromiumBrowser")
     expect(CaretLocator.classifyApp(bundleID: "org.mozilla.firefox", bundleURL: nil) == .firefox, "Firefox classified as firefox")
     expect(CaretLocator.classifyApp(bundleID: "com.google.antigravity", bundleURL: nil) == .electron, "Antigravity classified as electron")
@@ -2467,24 +2380,24 @@ func testCaretLocatorValidation() {
     }
 
     let trailingRect = CGRect(x: 200, y: 100, width: 12, height: 20)
-    if let pt = CaretLocator.validatedCaretPoint(
-        fromAXRect: trailingRect, primaryScreenHeight: 1080, screenFrames: screens, useTrailingEdge: true
+    if let trailing = CaretLocator.validatedCaret(
+        fromAXRect: trailingRect, primaryScreenHeight: 1080, screenFrames: screens, edge: .trailing
     ) {
-        expect(abs(pt.x - 212) < 0.01, "trailing-edge fallback uses maxX")
+        expect(abs(trailing.point.x - 212) < 0.01, "trailing-edge fallback uses maxX")
     } else {
         expect(false, "trailing rect should resolve")
     }
 
     expect(
-        CaretLocator.validatedCaretPoint(fromAXRect: .zero, primaryScreenHeight: 1080, screenFrames: screens) == nil,
+        CaretLocator.validatedCaret(fromAXRect: .zero, primaryScreenHeight: 1080, screenFrames: screens) == nil,
         "zero rect rejected"
     )
     expect(
-        CaretLocator.validatedCaretPoint(fromAXRect: CGRect(x: -500, y: -500, width: 2, height: 18), primaryScreenHeight: 1080, screenFrames: screens) == nil,
+        CaretLocator.validatedCaret(fromAXRect: CGRect(x: -500, y: -500, width: 2, height: 18), primaryScreenHeight: 1080, screenFrames: screens) == nil,
         "off-screen hidden proxy textarea rejected"
     )
     expect(
-        CaretLocator.validatedCaretPoint(fromAXRect: CGRect(x: 100, y: 100, width: 500, height: 300), primaryScreenHeight: 1080, screenFrames: screens) == nil,
+        CaretLocator.validatedCaret(fromAXRect: CGRect(x: 100, y: 100, width: 500, height: 300), primaryScreenHeight: 1080, screenFrames: screens) == nil,
         "oversized container rect rejected"
     )
 
@@ -2667,7 +2580,9 @@ func testCaretLocatorValidation() {
 
     // QQ empty AXTextArea fallback
     let wideScreens = [NSRect(x: 0, y: 0, width: 3360, height: 1890)]
-    if let qqAnchor = CaretLocator.estimatedEmptyTextAreaCaret(
+    if let qqAnchor = CaretLocator.estimatedFirstLineTextAreaCaret(
+        text: nil,
+        caretUTF16Location: 0,
         elementAXFrame: CGRect(x: 2769, y: 1420, width: 580, height: 137),
         primaryScreenHeight: 1890,
         screenFrames: wideScreens
@@ -2679,7 +2594,9 @@ func testCaretLocatorValidation() {
         expect(false, "valid QQ empty AXTextArea should resolve")
     }
     expect(
-        CaretLocator.estimatedEmptyTextAreaCaret(
+        CaretLocator.estimatedFirstLineTextAreaCaret(
+            text: nil,
+            caretUTF16Location: 0,
             elementAXFrame: CGRect(x: 2769, y: 1420, width: 10, height: 10),
             primaryScreenHeight: 1890,
             screenFrames: wideScreens
@@ -2687,7 +2604,9 @@ func testCaretLocatorValidation() {
         "tiny container rejected by empty AXTextArea estimator"
     )
     expect(
-        CaretLocator.estimatedEmptyTextAreaCaret(
+        CaretLocator.estimatedFirstLineTextAreaCaret(
+            text: nil,
+            caretUTF16Location: 0,
             elementAXFrame: CGRect(x: -500, y: -500, width: 580, height: 137),
             primaryScreenHeight: 1890,
             screenFrames: wideScreens
@@ -2760,8 +2679,8 @@ func testCaretLocatorValidation() {
 
 func testTypingParticleSystem() {
     let ps = ParticleSystem()
-    expect(ps.typingPopMode == TypingPopMode.burst.rawValue, "ParticleSystem defaults to burst pop mode")
-    expect(ps.typingParticlesEnabled == false, "ParticleSystem defaults to characters only without triangle co-spawn")
+    expect(ps.settings.typingPopMode == TypingPopMode.burst.rawValue, "ParticleSystem defaults to burst pop mode")
+    expect(ps.settings.typingParticlesEnabled == false, "ParticleSystem defaults to characters only without triangle co-spawn")
 
     // Default burst mode: spawns 4 outward-moving character particles matching click shards.
     ps.addKeystroke(at: SIMD2(300, 400), text: "K")
@@ -2779,12 +2698,12 @@ func testTypingParticleSystem() {
     expect(movedOutward, "burst character particles fly outward over time")
 
     // Optional triangle shard co-spawn + optional typing disk & rings.
-    ps.typingParticlesEnabled = true
-    ps.typingDiskEnabled = true
-    ps.typingRingEnabled = true
-    ps.typingRingScale = 1.4
-    ps.typingDiskLifetimeMs = 250
-    ps.typingRingLifetimeMs = 700
+    ps.settings.typingParticlesEnabled = true
+    ps.settings.typingDiskEnabled = true
+    ps.settings.typingRingEnabled = true
+    ps.settings.typingRingScale = 1.4
+    ps.settings.typingDiskLifetimeMs = 250
+    ps.settings.typingRingLifetimeMs = 700
     ps.addKeystroke(at: SIMD2(320, 420), text: "A")
     ps.update(now: 100.06)
     expect(ps.shards.count == BAEffect.shards.clickCount, "co-spawn emits triangle shards alongside characters")
@@ -2792,11 +2711,11 @@ func testTypingParticleSystem() {
 
     // Single pop-up mode remains available as an option.
     ps.clear()
-    ps.typingPopMode = TypingPopMode.single.rawValue
-    ps.typingParticlesEnabled = false
-    ps.typingDiskEnabled = false
-    ps.typingRingEnabled = false
-    ps.typingPopDistance = 40
+    ps.settings.typingPopMode = TypingPopMode.single.rawValue
+    ps.settings.typingParticlesEnabled = false
+    ps.settings.typingDiskEnabled = false
+    ps.settings.typingRingEnabled = false
+    ps.settings.typingPopDistance = 40
     ps.addKeystroke(at: SIMD2(300, 400), text: "S")
     ps.update(now: 100.10)
     expect(ps.keyGlyphs.count == 1 && ps.keyGlyphs[0].mode == .single, "single mode spawns 1 upward character")
@@ -2963,6 +2882,179 @@ func testGlyphTextureCache() {
     }
 }
 
+func testRingControlsCountJitterAutoFontAndBackoff() {
+    let defaults = FXSettings()
+    expect(approx(defaults.clickRingOpacity, 1.0) && approx(defaults.clickRingIntensity, 1.0), "click ring defaults preserved")
+    expect(approx(defaults.typingRingOpacity, 1.0) && approx(defaults.typingRingIntensity, 1.0), "typing ring defaults preserved")
+    expect(defaults.clickParticleCount == BAEffect.shards.clickCount && defaults.clickParticleCountJitter == 0, "click particle count defaults preserved")
+    expect(defaults.typingParticleCount == BAEffect.shards.clickCount && defaults.typingParticleCountJitter == 0, "typing particle count defaults preserved")
+    expect(defaults.typingBurstCountJitter == 0, "typing burst jitter default is 0")
+    expect(!defaults.typingAutoFontSizeEnabled && approx(defaults.typingAutoFontSizeScale, 1.0), "auto font size disabled by default at 1.0x")
+    expect(!defaults.typingFastBackoffEnabled && approx(defaults.typingFastBackoffSpeed, 6.0), "fast-typing backoff disabled by default at 6 keys/s")
+
+    let json = """
+    {
+        "clickRingOpacity": 2.5,
+        "clickRingIntensity": 9.9,
+        "clickParticleCount": 99,
+        "clickParticleCountJitter": 50,
+        "typingAutoFontSizeEnabled": true,
+        "typingAutoFontSizeScale": 9.0,
+        "typingBurstCountJitter": 99,
+        "typingParticleCount": 0,
+        "typingParticleCountJitter": 3,
+        "typingRingOpacity": -1.0,
+        "typingRingIntensity": -0.5,
+        "typingFastBackoffEnabled": true,
+        "typingFastBackoffSpeed": 0.1,
+        "typingBackoffGlyphCountBias": 2.0,
+        "typingBackoffParticleCountBias": -1.0,
+        "typingBackoffGlyphOpacityDrop": 0.4,
+        "typingBackoffParticleOpacityDrop": 0.6,
+        "typingBackoffDiskOpacityDrop": 0.3,
+        "typingBackoffRingOpacityDrop": 0.8
+    }
+    """
+    do {
+        let decoded = try JSONDecoder().decode(FXSettings.self, from: Data(json.utf8))
+        expect(approx(decoded.clickRingOpacity, 1.0), "clickRingOpacity clamps to 1.0")
+        expect(approx(decoded.clickRingIntensity, FXSettings.ringIntensityMax), "clickRingIntensity clamps to max")
+        expect(decoded.clickParticleCount == FXSettings.clickParticleCountMax, "clickParticleCount clamps to max")
+        expect(decoded.clickParticleCountJitter == FXSettings.particleCountJitterMax, "clickParticleCountJitter clamps to max")
+        expect(decoded.typingAutoFontSizeEnabled, "typingAutoFontSizeEnabled decodes")
+        expect(approx(decoded.typingAutoFontSizeScale, FXSettings.typingAutoFontSizeScaleMax), "typingAutoFontSizeScale clamps to max")
+        expect(decoded.typingBurstCountJitter == FXSettings.typingBurstCountJitterMax, "typingBurstCountJitter clamps to max")
+        expect(decoded.typingParticleCount == FXSettings.typingParticleCountMin, "typingParticleCount clamps to min")
+        expect(decoded.typingParticleCountJitter == 3, "typingParticleCountJitter decodes")
+        expect(approx(decoded.typingRingOpacity, 0.0), "typingRingOpacity clamps to 0.0")
+        expect(approx(decoded.typingRingIntensity, 0.0), "typingRingIntensity clamps to 0.0")
+        expect(decoded.typingFastBackoffEnabled, "typingFastBackoffEnabled decodes")
+        expect(approx(decoded.typingFastBackoffSpeed, FXSettings.typingFastBackoffSpeedMin), "typingFastBackoffSpeed clamps to min")
+        expect(approx(decoded.typingBackoffGlyphCountBias, 1.0), "glyph count bias clamps to 1.0")
+        expect(approx(decoded.typingBackoffParticleCountBias, 0.0), "particle count bias clamps to 0.0")
+
+        let reEncoded = try JSONEncoder().encode(decoded)
+        let roundTrip = try JSONDecoder().decode(FXSettings.self, from: reEncoded)
+        expect(roundTrip.typingAutoFontSizeEnabled && roundTrip.typingParticleCountJitter == 3, "new settings round-trip through JSON")
+    } catch {
+        expect(false, "new settings JSON decode failed: \(error)")
+    }
+
+    // Legacy JSON without any of the new keys keeps defaults.
+    if let legacy = try? JSONDecoder().decode(FXSettings.self, from: Data("{\"diskScale\": 0.5}".utf8)) {
+        expect(
+            approx(legacy.clickRingOpacity, 1.0)
+                && legacy.clickParticleCount == BAEffect.shards.clickCount
+                && !legacy.typingFastBackoffEnabled,
+            "legacy JSON gets default new settings"
+        )
+    } else {
+        expect(false, "legacy JSON decode failed")
+    }
+
+    // FastTypingBackoff pure math checks.
+    expect(approx(FastTypingBackoff.pressure(keysPerSecond: 6, threshold: 6), 0), "at threshold pressure is 0")
+    expect(approx(FastTypingBackoff.pressure(keysPerSecond: 9, threshold: 6), 0.5), "1.5x threshold yields 0.5 pressure")
+    expect(approx(FastTypingBackoff.pressure(keysPerSecond: 20, threshold: 6), 1.0), ">=2x threshold clamps pressure to 1.0")
+
+    let midNeutral = FastTypingBackoff.sampleCount(base: 6, jitter: 4, downBias: 0, roll: 0.5)
+    let midBiased = FastTypingBackoff.sampleCount(base: 6, jitter: 4, downBias: 1.0, roll: 0.5)
+    expect(midNeutral == 6 && midBiased < midNeutral, "downward bias skews median roll below base count (\(midBiased) < \(midNeutral))")
+    expect(FastTypingBackoff.sampleCount(base: 5, jitter: 0, downBias: 1.0, roll: 0.0) == 5, "zero jitter stays exact even under full bias")
+    expect(FastTypingBackoff.sampleCount(base: 2, jitter: 5, downBias: 0, roll: 0.0) == 0, "lower bound clamps at 0")
+
+    expect(approx(FastTypingBackoff.opacityMultiplier(maxDrop: 0.6, pressure: 0.5), 0.7), "opacity multiplier scales linearly with drop * pressure")
+
+    let auto14pt = FastTypingBackoff.resolvedTypingFontSize(autoEnabled: true, manualSize: 18, autoScale: 1.0, caretHeight: 17)
+    let autoLarge = FastTypingBackoff.resolvedTypingFontSize(autoEnabled: true, manualSize: 18, autoScale: 1.0, caretHeight: 34)
+    let autoMissing = FastTypingBackoff.resolvedTypingFontSize(autoEnabled: true, manualSize: 18, autoScale: 1.0, caretHeight: 0)
+    expect(approx(auto14pt, 24.0), "14pt text (~17pt caret) at 1.00 auto scale matches default 24pt")
+    expect(approx(autoLarge, 48.0), "2x caret height doubles adaptive font size")
+    expect(approx(autoMissing, 18.0), "missing caret height falls back to manual size")
+
+    // ParticleSystem integration: click jitter, typing jitter + auto font size + backoff.
+    let ps = ParticleSystem()
+    ps.settings.clickParticleCount = 4
+    ps.settings.clickParticleCountJitter = 2
+    ps.countRoll = { 0.99 } // upper bound -> 4 + 2 = 6
+    ps.addClick(at: SIMD2(100, 100))
+    ps.update(now: 1.0)
+    expect(ps.shards.count == 6, "click particle count respects base + jitter upper bound")
+
+    ps.clear()
+    ps.settings.typingBurstCount = 4
+    ps.settings.typingBurstCountJitter = 2
+    ps.settings.typingParticlesEnabled = true
+    ps.settings.typingParticleCount = 6
+    ps.settings.typingParticleCountJitter = 2
+    ps.settings.typingDiskEnabled = true
+    ps.settings.typingRingEnabled = true
+    ps.settings.typingAutoFontSizeEnabled = true
+    ps.settings.typingAutoFontSizeScale = 1.5
+    ps.settings.typingFastBackoffEnabled = true
+    ps.settings.typingFastBackoffSpeed = 2.0
+    ps.settings.typingBackoffGlyphCountBias = 1.0
+    ps.settings.typingBackoffParticleCountBias = 1.0
+    ps.settings.typingBackoffGlyphOpacityDrop = 0.5
+    ps.settings.typingBackoffParticleOpacityDrop = 0.4
+    ps.settings.typingBackoffDiskOpacityDrop = 0.3
+    ps.settings.typingBackoffRingOpacityDrop = 0.2
+    ps.countRoll = { 0.5 }
+
+    // 4 rapid keystrokes inside 0.1s against threshold 2/s -> full pressure (1.0) on 4th keystroke.
+    for i in 0..<4 {
+        ps.addKeystroke(at: SIMD2(200, 200), text: "A", caretHeight: 17, now: 10.0 + Double(i) * 0.02)
+    }
+    ps.update(now: 10.06)
+    expect(ps.keyGlyphs.last?.fontSize.map { approx($0, 36.0) } ?? false, "KeyGlyphParticle stores auto-scaled font size (24 * 1.5 = 36pt)")
+    expect(approx(ps.keyGlyphs.last?.opacityMultiplier ?? -1, 0.5), "fast typing lowers glyph opacity multiplier")
+    expect(approx(ps.shards.last?.opacityMultiplier ?? -1, 0.6), "fast typing lowers particle opacity multiplier")
+    expect(approx(ps.bursts.last?.diskOpacityMultiplier ?? -1, 0.7), "fast typing lowers typing disk opacity multiplier")
+    expect(approx(ps.bursts.last?.ringOpacityMultiplier ?? -1, 0.8), "fast typing lowers typing ring opacity multiplier")
+    let biasedGlyphsLastKey = ps.keyGlyphs.suffix(6).count
+    expect(biasedGlyphsLastKey > 0, "key glyphs emitted under backoff")
+
+    // Headless Metal Renderer smoke test for ring opacity = 0 vs visible ring + typing glyph.
+    if let device = MTLCreateSystemDefaultDevice(),
+       let renderer = Renderer(device: device, colorPixelFormat: .bgra8Unorm, boundsSize: CGSize(width: 128, height: 128), backingScale: 1.0) {
+        let texDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 128, height: 128, mipmapped: false)
+        texDesc.usage = [.renderTarget, .shaderRead]
+        texDesc.storageMode = .shared
+        if let targetTex = device.makeTexture(descriptor: texDesc) {
+            func maxAlpha() -> UInt8 {
+                var bytes = [UInt8](repeating: 0, count: 128 * 128 * 4)
+                targetTex.getBytes(&bytes, bytesPerRow: 128 * 4, from: MTLRegionMake2D(0, 0, 128, 128), mipmapLevel: 0)
+                var m: UInt8 = 0
+                for i in stride(from: 3, to: bytes.count, by: 4) {
+                    if bytes[i] > m { m = bytes[i] }
+                }
+                return m
+            }
+
+            var s = FXSettings()
+            s.clickDiskOpacity = 0
+            s.clickParticleCount = 0
+            s.clickRingOpacity = 0
+            s.clickBloomStrength = 0.2
+            s.trailAlwaysVisible = false
+            renderer.applySettings(s)
+            renderer.particleSystem.addClick(at: SIMD2(64, 64))
+            renderer.renderOffscreen(to: targetTex, now: 100.0)
+            renderer.renderOffscreen(to: targetTex, now: 100.06)
+            expect(maxAlpha() == 0, "zero ring opacity produces zero pixels & zero ring bloom")
+
+            s.clickRingOpacity = 1.0
+            s.clickRingIntensity = 1.5
+            renderer.applySettings(s)
+            renderer.particleSystem.addClick(at: SIMD2(64, 64))
+            renderer.particleSystem.addKeystroke(at: SIMD2(64, 64), text: "K", caretHeight: 24, now: 101.0)
+            renderer.renderOffscreen(to: targetTex, now: 101.0)
+            renderer.renderOffscreen(to: targetTex, now: 101.05)
+            expect(maxAlpha() > 10, "offscreen Metal renderer draws ring & key glyph cleanly")
+        }
+    }
+}
+
 testBAEval()
 testParticleSystem()
 testThemeSampler()
@@ -2999,6 +3091,7 @@ testCaretLocatorValidation()
 testTypingParticleSystem()
 testTypingSettingsAndColorPresets()
 testGlyphTextureCache()
+testRingControlsCountJitterAutoFontAndBackoff()
 testUpToDateLabel()
 testAutoCheckThrottle()
 testHomebrewInstallDetection()

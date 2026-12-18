@@ -165,9 +165,7 @@ final class SettingsStore: ObservableObject {
     }
 
     func removeColorPreset(id: String) {
-        let before = model.colorPresets.count
-        model.colorPresets.removeAll { $0.id == id }
-        if model.colorPresets.count != before { changed() }
+        removeElement(id: id, from: \.colorPresets)
     }
 
     func addThemeAssets(from urls: [URL]) {
@@ -189,7 +187,7 @@ final class SettingsStore: ObservableObject {
     }
 
     func removeDisabledApp(id: String) {
-        removeApp(id: id, from: \.disabledApps)
+        removeElement(id: id, from: \.disabledApps)
     }
 
     func addTypingEnhancedAXApps(from urls: [URL]) {
@@ -197,7 +195,7 @@ final class SettingsStore: ObservableObject {
     }
 
     func removeTypingEnhancedAXApp(id: String) {
-        removeApp(id: id, from: \.typingEnhancedAXApps)
+        removeElement(id: id, from: \.typingEnhancedAXApps)
     }
 
     func resetTypingEnhancedAXApps() {
@@ -216,10 +214,33 @@ final class SettingsStore: ObservableObject {
         if changedAny { changed() }
     }
 
-    private func removeApp(id: String, from keyPath: WritableKeyPath<FXSettings, [DisabledApp]>) {
+    private func removeElement<E: Identifiable>(
+        id: E.ID,
+        from keyPath: WritableKeyPath<FXSettings, [E]>
+    ) {
         let before = model[keyPath: keyPath].count
         model[keyPath: keyPath].removeAll { $0.id == id }
         if model[keyPath: keyPath].count != before { changed() }
+    }
+
+    private func elementBinding<E: Identifiable, T>(
+        _ arrayPath: WritableKeyPath<FXSettings, [E]>,
+        id: E.ID,
+        _ valuePath: WritableKeyPath<E, T>,
+        default defaultValue: T,
+        transform: @escaping (T) -> T? = { $0 }
+    ) -> Binding<T> {
+        Binding(
+            get: {
+                self.model[keyPath: arrayPath].first(where: { $0.id == id })?[keyPath: valuePath] ?? defaultValue
+            },
+            set: { newValue in
+                guard let transformed = transform(newValue),
+                      let index = self.model[keyPath: arrayPath].firstIndex(where: { $0.id == id }) else { return }
+                self.model[keyPath: arrayPath][index][keyPath: valuePath] = transformed
+                self.changed()
+            }
+        )
     }
 
     func hexStringBinding(_ keyPath: WritableKeyPath<FXSettings, String>) -> Binding<String> {
@@ -237,37 +258,16 @@ final class SettingsStore: ObservableObject {
         _ keyPath: WritableKeyPath<FXSettings, [WeightedColor]>,
         id: String
     ) -> Binding<String> {
-        Binding(
-            get: {
-                self.model[keyPath: keyPath].first(where: { $0.id == id })?.hex ?? ColorHex.white
-            },
-            set: { newValue in
-                guard let normalized = ColorHex.normalize(newValue) else { return }
-                guard let index = self.model[keyPath: keyPath].firstIndex(where: { $0.id == id }) else { return }
-                self.model[keyPath: keyPath][index].hex = normalized
-                self.changed()
-            }
-        )
+        elementBinding(keyPath, id: id, \.hex, default: ColorHex.white) { ColorHex.normalize($0) }
     }
 
     func paletteProbabilityBinding(
         _ keyPath: WritableKeyPath<FXSettings, [WeightedColor]>,
         id: String
     ) -> Binding<Float> {
-        Binding(
-            get: {
-                self.model[keyPath: keyPath].first(where: { $0.id == id })?.probability
-                    ?? WeightedColor.defaultProbability
-            },
-            set: { newValue in
-                guard let index = self.model[keyPath: keyPath].firstIndex(where: { $0.id == id }) else { return }
-                self.model[keyPath: keyPath][index].probability = min(
-                    max(newValue, WeightedColor.probabilityMin),
-                    WeightedColor.probabilityMax
-                )
-                self.changed()
-            }
-        )
+        elementBinding(keyPath, id: id, \.probability, default: WeightedColor.defaultProbability) {
+            min(max($0, WeightedColor.probabilityMin), WeightedColor.probabilityMax)
+        }
     }
 
     func addPaletteColor(
@@ -283,25 +283,15 @@ final class SettingsStore: ObservableObject {
         _ keyPath: WritableKeyPath<FXSettings, [WeightedColor]>,
         id: String
     ) {
-        let before = model[keyPath: keyPath].count
-        model[keyPath: keyPath].removeAll { $0.id == id }
-        if model[keyPath: keyPath].count != before { changed() }
+        removeElement(id: id, from: keyPath)
     }
 
-    func themeBinding<T>(_ id: String, _ keyPath: WritableKeyPath<ThemeAsset, T>) -> Binding<T> {
-        Binding(
-            get: {
-                guard let asset = self.model.themeAssets.first(where: { $0.id == id }) else {
-                    return ThemeAsset(storedName: "", displayName: "")[keyPath: keyPath]
-                }
-                return asset[keyPath: keyPath]
-            },
-            set: { newValue in
-                guard let index = self.model.themeAssets.firstIndex(where: { $0.id == id }) else { return }
-                self.model.themeAssets[index][keyPath: keyPath] = newValue
-                self.changed()
-            }
-        )
+    func themeBinding(_ id: String, _ keyPath: WritableKeyPath<ThemeAsset, Bool>) -> Binding<Bool> {
+        elementBinding(\.themeAssets, id: id, keyPath, default: false)
+    }
+
+    func themeBinding(_ id: String, _ keyPath: WritableKeyPath<ThemeAsset, Float>) -> Binding<Float> {
+        elementBinding(\.themeAssets, id: id, keyPath, default: 0)
     }
 
     private func changed() {
@@ -325,16 +315,8 @@ final class SettingsStore: ObservableObject {
     }
 
     func persist() {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(model) else { return }
-        let url = FXSettings.persistURL()
         do {
-            try FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try data.write(to: url, options: .atomic)
+            try FXSettings.write(model, to: FXSettings.persistURL())
         } catch {
             dlog("[settings] could not persist: \(error)")
         }

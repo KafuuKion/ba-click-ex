@@ -16,7 +16,6 @@ swiftc \
   -framework AppKit \
   -framework Metal \
   -framework MetalKit \
-  -framework MetalPerformanceShaders \
   -framework CoreGraphics \
   -framework QuartzCore \
   -framework IOKit \
