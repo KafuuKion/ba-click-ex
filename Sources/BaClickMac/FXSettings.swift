@@ -1,8 +1,9 @@
 import Foundation
 
 /// Runtime tuning parameters. The management panel edits these live; they are
-/// persisted to `settings.json` (or `~/.ba-click-mac-settings.json` for the
-/// launch-at-login case) and applied to the renderer immediately.
+/// persisted to `~/Library/Application Support/BA Click/settings.json` (or a
+/// local `settings.json` override beside the binary / cwd if present) and applied
+/// to the renderer immediately.
 ///
 /// The defaults below are the tuned "best" values (see README). An optional
 /// `settings.json` overrides them; a template lives in `settings.example.json`.
@@ -416,42 +417,129 @@ struct FXSettings: Codable {
     /// Dropped settings that older files may still contain.
     private static let ignoredLegacyKeys: Set<String> = ["forceTopmost"]
 
+    /// Tests can override this to redirect Application Support reads/writes.
+    static var appSupportDirectoryOverride: URL?
+
+    /// Standard macOS Application Support directory for BA Click:
+    /// `~/Library/Application Support/BA Click`.
+    /// Respects an overridden `$HOME` environment variable (used by hermetic tests)
+    /// because Foundation's `urls(for: .applicationSupportDirectory, ...)` ignores `$HOME`.
+    static func appSupportDirectory() -> URL {
+        if let appSupportDirectoryOverride {
+            return appSupportDirectoryOverride
+        }
+        let currentHome = FileManager.default.homeDirectoryForCurrentUser.path
+        if let envHome = ProcessInfo.processInfo.environment["HOME"],
+           !envHome.isEmpty,
+           envHome != currentHome {
+            return URL(fileURLWithPath: envHome)
+                .appendingPathComponent("Library/Application Support/BA Click", isDirectory: true)
+        }
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base.appendingPathComponent("BA Click", isDirectory: true)
+    }
+
+    static func defaultSettingsURL() -> URL {
+        appSupportDirectory().appendingPathComponent("settings.json")
+    }
+
+    static func legacyHomeSettingsURL() -> URL {
+        let envHome = ProcessInfo.processInfo.environment["HOME"]
+        let homeURL: URL
+        if let envHome, !envHome.isEmpty {
+            homeURL = URL(fileURLWithPath: envHome)
+        } else {
+            homeURL = FileManager.default.homeDirectoryForCurrentUser
+        }
+        return homeURL.appendingPathComponent(".ba-click-mac-settings.json")
+    }
+
+    private static func localCandidateURLs() -> [URL] {
+        let exeURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        return [
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("settings.json"),
+            exeURL.deletingLastPathComponent().appendingPathComponent("settings.json")
+        ]
+    }
+
     static func load() -> FXSettings {
-        let candidates = FXSettings.candidateURLs()
-        for url in candidates {
-            guard let data = try? Data(contentsOf: url) else { continue }
-            guard let decoded = try? JSONDecoder().decode(FXSettings.self, from: data) else {
+        let fm = FileManager.default
+        var sawExistingFile = false
+
+        for url in localCandidateURLs() where fm.fileExists(atPath: url.path) {
+            sawExistingFile = true
+            guard let data = try? Data(contentsOf: url),
+                  let decoded = try? JSONDecoder().decode(FXSettings.self, from: data) else {
                 dlog("[settings] WARNING: could not parse \(url.path) — using defaults")
                 continue
             }
             FXSettings.warnUnknownKeys(in: data, url: url)
             return decoded
         }
+
+        let standardURL = defaultSettingsURL()
+        let legacyURL = legacyHomeSettingsURL()
+
+        if !fm.fileExists(atPath: standardURL.path),
+           fm.fileExists(atPath: legacyURL.path) {
+            do {
+                try fm.createDirectory(
+                    at: standardURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                do {
+                    try fm.moveItem(at: legacyURL, to: standardURL)
+                } catch {
+                    // Cross-volume fallback: copy then remove legacy dotfile.
+                    try fm.copyItem(at: legacyURL, to: standardURL)
+                    try fm.removeItem(at: legacyURL)
+                }
+                dlog("[settings] migrated \(legacyURL.path) -> \(standardURL.path)")
+            } catch {
+                dlog("[settings] WARNING: failed to migrate \(legacyURL.path): \(error)")
+            }
+        }
+
+        for url in [standardURL, legacyURL] where fm.fileExists(atPath: url.path) {
+            sawExistingFile = true
+            guard let data = try? Data(contentsOf: url),
+                  let decoded = try? JSONDecoder().decode(FXSettings.self, from: data) else {
+                dlog("[settings] WARNING: could not parse \(url.path) — using defaults")
+                continue
+            }
+            FXSettings.warnUnknownKeys(in: data, url: url)
+            return decoded
+        }
+
         let defaults = FXSettings()
-        if let url = candidates.first {
-            // Write a template so the user can find and edit it.
+        if !sawExistingFile {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             if let data = try? encoder.encode(defaults) {
-                try? data.write(to: url)
+                do {
+                    try fm.createDirectory(
+                        at: standardURL.deletingLastPathComponent(),
+                        withIntermediateDirectories: true
+                    )
+                    try data.write(to: standardURL, options: .atomic)
+                } catch {
+                    dlog("[settings] could not write default template to \(standardURL.path): \(error)")
+                }
             }
         }
         return defaults
     }
 
-    /// Where settings should be persisted: the first existing candidate
-    /// (matches load order); if none exists, fall back to the home-directory
-    /// file so changes survive the launch-at-login case (cwd = "/" there).
+    /// Where settings should be persisted: an existing local override
+    /// (`cwd/settings.json` or beside the binary) if present, otherwise
+    /// `~/Library/Application Support/BA Click/settings.json`.
     static func persistURL() -> URL {
-        let candidates = FXSettings.candidateURLs()
-        for url in candidates where FileManager.default.fileExists(atPath: url.path) {
+        for url in localCandidateURLs() where FileManager.default.fileExists(atPath: url.path) {
             return url
         }
-        if let home = ProcessInfo.processInfo.environment["HOME"] {
-            return URL(fileURLWithPath: home)
-                .appendingPathComponent(".ba-click-mac-settings.json")
-        }
-        return candidates[0]
+        return defaultSettingsURL()
     }
 
     /// Typo'd/unknown keys are silently ignored by Codable; warn so the user
@@ -462,21 +550,5 @@ struct FXSettings: Codable {
         for key in dict.keys where !knownKeys.contains(key) && !ignoredLegacyKeys.contains(key) {
             dlog("[settings] WARNING: unknown key '\(key)' in \(url.path) (ignored)")
         }
-    }
-
-    private static func candidateURLs() -> [URL] {
-        let exeURL = URL(fileURLWithPath: CommandLine.arguments[0])
-        var urls = [
-            URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("settings.json"),
-            exeURL.deletingLastPathComponent().appendingPathComponent("settings.json")
-        ]
-        if let home = ProcessInfo.processInfo.environment["HOME"] {
-            urls.append(
-                URL(fileURLWithPath: home)
-                    .appendingPathComponent(".ba-click-mac-settings.json")
-            )
-        }
-        return urls
     }
 }

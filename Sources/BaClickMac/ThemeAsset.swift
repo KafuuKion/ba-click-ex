@@ -101,9 +101,7 @@ enum ThemeLibrary {
 
     static func directory() -> URL {
         if let directoryOverride { return directoryOverride }
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        return base.appendingPathComponent("BA Click/themes", isDirectory: true)
+        return FXSettings.appSupportDirectory().appendingPathComponent("themes", isDirectory: true)
     }
 
     static func fileURL(for asset: ThemeAsset) -> URL {

@@ -6,6 +6,11 @@ All notable changes to **BA Click** — the native macOS (Swift + Metal) version
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-18
+
+### Fixed / 修复
+- **规范化配置与锁文件存储路径**：将配置持久化路径从家目录 `~/.ba-click-mac-settings.json`、单实例锁文件从 `~/.ba-click-mac.lock` 迁移至符合 macOS 规范的 `~/Library/Application Support/BA Click/`（`settings.json` 与 `ba-click-mac.lock`），并在启动时自动迁移、清理旧版家目录残留文件。
+
 ## [2.3.0] - 2026-12-11
 
 ### Added / 新增

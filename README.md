@@ -49,4 +49,4 @@ Download `arm64` (Apple Silicon) or `x64` (Intel) DMGs from [GitHub Releases](ht
 ./test.sh           # Run unit & shader compilation tests
 ```
 
-User settings are persisted automatically via the settings panel to `~/.ba-click-mac-settings.json` (or local `settings.json` if present).
+User settings are persisted automatically via the settings panel to `~/Library/Application Support/BA Click/settings.json` (existing `~/.ba-click-mac-settings.json` is migrated automatically; a local `settings.json` override beside the binary or working directory takes precedence if present).

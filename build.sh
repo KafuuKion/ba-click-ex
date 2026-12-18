@@ -18,7 +18,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 # Keep in sync with AppInfo.fallbackVersion. Feature group +0.1; bugfix / in-version iteration +0.0.1.
-VERSION="${BA_CLICK_VERSION:-2.3.0}"
+VERSION="${BA_CLICK_VERSION:-2.3.1}"
 SIGN_IDENTITY="${BA_CLICK_SIGN_IDENTITY:-BA Click Mac Signing}"
 # macOS 14 is the floor: the primary render driver is a CADisplayLink
 # (the macOS 13 Timer fallback stays in the code but is no longer a target).

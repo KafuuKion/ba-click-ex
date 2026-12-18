@@ -22,11 +22,11 @@ swiftc \
   -framework IOKit \
   -framework ServiceManagement
 
-# Isolate from the user's real ~/.ba-click-mac-settings.json: FXSettings.load()
-# walks candidate URLs beyond the cwd file (cwd -> exe dir -> $HOME), so the
-# "invalid JSON falls back to defaults" test could otherwise pick up the user's
-# real settings file and fail. Running with a throwaway HOME makes the test
-# hermetic.
+# Isolate from the user's real settings/lock files: FXSettings.appSupportDirectory()
+# and FXSettings.legacyHomeSettingsURL() honor $HOME so neither
+# ~/Library/Application Support/BA Click/settings.json nor legacy
+# ~/.ba-click-mac-settings.json is touched. Running with a throwaway HOME
+# makes the test hermetic.
 TEST_HOME="$(mktemp -d)"
 trap 'rm -rf "$TEST_HOME"' EXIT
 

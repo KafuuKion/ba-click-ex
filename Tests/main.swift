@@ -491,10 +491,10 @@ func testVersionCompare() {
 }
 
 func testAppInfoVersion() {
-    expect(AppInfo.fallbackVersion == "2.3.0", "fallbackVersion is the current fork release")
-    expect(UpdateManager.normalizeVersion(AppInfo.fallbackVersion) == [2, 3, 0], "fallbackVersion is three-part")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "2.2.1") == 1, "2.3.0 is after 2.2.1")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "1.0.0") == 1, "2.3.0 is after upstream 1.0.0")
+    expect(AppInfo.fallbackVersion == "2.3.1", "fallbackVersion is the current fork release")
+    expect(UpdateManager.normalizeVersion(AppInfo.fallbackVersion) == [2, 3, 1], "fallbackVersion is three-part")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "2.3.0") == 1, "2.3.1 is after 2.3.0")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "1.0.0") == 1, "2.3.1 is after upstream 1.0.0")
     expect(AppInfo.repoURL.absoluteString.contains("KafuuKion/ba-click-mac"), "repo URL is this fork")
     expect(AppInfo.releasesURL.absoluteString.contains("KafuuKion/ba-click-mac"), "releases URL is this fork")
     expect(AppInfo.latestReleaseAPI.absoluteString.contains("KafuuKion/ba-click-mac"), "latest-release API is this fork")
@@ -654,6 +654,15 @@ func testScreenGeometryRouting() {
 // MARK: - SingleInstance lock (filesystem)
 
 func testSingleInstanceLock() {
+    expect(
+        SingleInstance.defaultLockURL.path.hasSuffix("/Library/Application Support/BA Click/ba-click-mac.lock"),
+        "defaultLockURL lives in Application Support"
+    )
+    expect(
+        SingleInstance.legacyLockURL.lastPathComponent == ".ba-click-mac.lock",
+        "legacyLockURL points to old home dotfile"
+    )
+
     let dir = FileManager.default.temporaryDirectory
         .appendingPathComponent("baclick-tests-\(UUID().uuidString)")
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -666,6 +675,99 @@ func testSingleInstanceLock() {
         SingleInstance.acquire(lockURL: dir.appendingPathComponent("other.lock")),
         "a different lock file is independent"
     )
+
+    // Creates missing parent directories automatically.
+    let nestedLock = dir.appendingPathComponent("nested/app-support/ba-click-mac.lock")
+    expect(SingleInstance.acquire(lockURL: nestedLock), "acquire creates missing parent directories")
+    expect(FileManager.default.fileExists(atPath: nestedLock.path), "nested lock file created")
+
+    // Unlocked stale legacy lock is cleaned up and new lock succeeds.
+    let unlockedLegacy = dir.appendingPathComponent("legacy-unlocked.lock")
+    FileManager.default.createFile(atPath: unlockedLegacy.path, contents: Data())
+    let afterUnlockedNew = dir.appendingPathComponent("new-after-unlocked.lock")
+    expect(
+        SingleInstance.acquire(lockURL: afterUnlockedNew, legacyLockURL: unlockedLegacy),
+        "acquire cleans up unlocked legacy lock"
+    )
+    expect(!FileManager.default.fileExists(atPath: unlockedLegacy.path), "unlocked legacy lock removed")
+
+    // Held legacy lock (e.g. older running version) blocks new instance.
+    let heldLegacy = dir.appendingPathComponent("legacy-held.lock")
+    expect(SingleInstance.acquire(lockURL: heldLegacy), "legacy lock acquired")
+    let afterHeldNew = dir.appendingPathComponent("new-after-held.lock")
+    expect(
+        !SingleInstance.acquire(lockURL: afterHeldNew, legacyLockURL: heldLegacy),
+        "held legacy lock refuses new instance"
+    )
+    expect(FileManager.default.fileExists(atPath: heldLegacy.path), "held legacy lock kept intact")
+}
+
+func testSettingsStorageMigration() {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory
+        .appendingPathComponent("baclick-storage-\(UUID().uuidString)")
+    try? fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+    let oldCwd = fm.currentDirectoryPath
+    let standardURL = FXSettings.defaultSettingsURL()
+    let appSupportDir = FXSettings.appSupportDirectory()
+    let legacyURL = FXSettings.legacyHomeSettingsURL()
+
+    defer {
+        fm.changeCurrentDirectoryPath(oldCwd)
+        try? fm.removeItem(at: tmp)
+        try? fm.removeItem(at: legacyURL)
+        try? fm.removeItem(at: standardURL)
+    }
+
+    fm.changeCurrentDirectoryPath(tmp.path)
+    try? fm.removeItem(at: standardURL)
+    try? fm.removeItem(at: legacyURL)
+
+    expect(
+        standardURL.path.hasSuffix("/Library/Application Support/BA Click/settings.json"),
+        "defaultSettingsURL uses standard Application Support path"
+    )
+    expect(
+        legacyURL.lastPathComponent == ".ba-click-mac-settings.json",
+        "legacyHomeSettingsURL points to old dotfile"
+    )
+    expect(
+        FXSettings.persistURL() == standardURL,
+        "persistURL falls back to Application Support instead of home dotfile"
+    )
+
+    // 1. One-time automatic migration from ~/.ba-click-mac-settings.json.
+    try? #"{"trailScale": 4.2}"#.write(to: legacyURL, atomically: true, encoding: .utf8)
+    let migrated = FXSettings.load()
+    expect(approx(migrated.trailScale, 4.2), "migration loads legacy user settings")
+    expect(fm.fileExists(atPath: standardURL.path), "migration moves settings into Application Support")
+    expect(!fm.fileExists(atPath: legacyURL.path), "migration removes legacy dotfile from home root")
+
+    // 2. Existing standard settings.json is never clobbered by a leftover legacy dotfile.
+    try? #"{"trailScale": 3.1}"#.write(to: standardURL, atomically: true, encoding: .utf8)
+    try? #"{"trailScale": 9.1}"#.write(to: legacyURL, atomically: true, encoding: .utf8)
+    let kept = FXSettings.load()
+    expect(approx(kept.trailScale, 3.1), "existing standard settings.json takes precedence")
+    if let data = try? Data(contentsOf: standardURL),
+       let decoded = try? JSONDecoder().decode(FXSettings.self, from: data) {
+        expect(approx(decoded.trailScale, 3.1), "standard settings.json is not overwritten")
+    } else {
+        expect(false, "standard settings.json remains readable")
+    }
+    try? fm.removeItem(at: legacyURL)
+
+    // 3. SettingsStore.persist() creates the BA Click directory when absent.
+    try? fm.removeItem(at: appSupportDir)
+    let store = SettingsStore()
+    store.model.trailScale = 6.4
+    store.persist()
+    expect(fm.fileExists(atPath: standardURL.path), "persist creates Application Support settings.json")
+    if let data = try? Data(contentsOf: standardURL),
+       let roundtrip = try? JSONDecoder().decode(FXSettings.self, from: data) {
+        expect(approx(roundtrip.trailScale, 6.4), "persisted Application Support JSON round-trips")
+    } else {
+        expect(false, "persisted Application Support JSON is decodable")
+    }
 }
 
 // MARK: - Screenshot UI activity (pure)
@@ -2169,6 +2271,7 @@ testDrawPacer()
 testScreenGeometryRouting()
 testScreenshotUIMonitor()
 testSingleInstanceLock()
+testSettingsStorageMigration()
 testClickButtonColorAndHoldFeatures()
 testClickShardSpreadAndLifetime()
 testPerformanceRefactorPipelinesAndMonitors()

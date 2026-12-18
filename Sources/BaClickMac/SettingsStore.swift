@@ -300,8 +300,13 @@ final class SettingsStore: ObservableObject {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(model) else { return }
+        let url = FXSettings.persistURL()
         do {
-            try data.write(to: FXSettings.persistURL())
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try data.write(to: url, options: .atomic)
         } catch {
             dlog("[settings] could not persist: \(error)")
         }
