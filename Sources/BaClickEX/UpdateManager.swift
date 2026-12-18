@@ -13,7 +13,7 @@ enum UpdateState: Equatable {
     case failed(String)
 }
 
-/// Checks GitHub for a newer BA Click release and — when possible — performs a
+/// Checks GitHub for a newer BA Click EX release and — when possible — performs a
 /// self-update: downloads the matching DMG, mounts it, replaces the running
 /// app bundle via a detached helper script, and relaunches. When auto-update
 /// isn't possible (raw binary, unwritable bundle location, or any failure) it
@@ -133,7 +133,7 @@ final class UpdateManager: ObservableObject {
         var request = URLRequest(url: urls[index])
         request.timeoutInterval = 8
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("BA-Click-mac/\(AppInfo.version)", forHTTPHeaderField: "User-Agent")
+        request.setValue("BA-Click-EX/\(AppInfo.version)", forHTTPHeaderField: "User-Agent")
         let task = session.dataTask(with: request) { [weak self] data, _, error in
             if let data, error == nil,
                let release = try? JSONDecoder().decode(GitHubRelease.self, from: data) {
@@ -198,7 +198,7 @@ final class UpdateManager: ObservableObject {
         }
         var request = URLRequest(url: urls[index])
         request.timeoutInterval = 30
-        request.setValue("BA-Click-mac/\(AppInfo.version)", forHTTPHeaderField: "User-Agent")
+        request.setValue("BA-Click-EX/\(AppInfo.version)", forHTTPHeaderField: "User-Agent")
         let task = session.downloadTask(with: request) { [weak self] tempURL, _, error in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -240,7 +240,7 @@ final class UpdateManager: ObservableObject {
 
         // URLSession manages tempURL's lifetime; copy to a stable location.
         let dmgURL = fm.temporaryDirectory
-            .appendingPathComponent("BA-Click-\(AppInfo.version)-\(AppInfo.archSuffix)-update.dmg")
+            .appendingPathComponent("BA-Click-EX-\(AppInfo.version)-\(AppInfo.archSuffix)-update.dmg")
         do {
             if fm.fileExists(atPath: dmgURL.path) {
                 try? fm.removeItem(at: dmgURL)
@@ -255,14 +255,14 @@ final class UpdateManager: ObservableObject {
             failAndOpenReleases("updateMountFailed")
             return
         }
-        let newApp = mount.appendingPathComponent("BA Click.app")
+        let newApp = mount.appendingPathComponent("BA Click EX.app")
         guard fm.fileExists(atPath: newApp.path) else {
             failAndOpenReleases("updateMountFailed", detach: mount)
             return
         }
 
         let helperURL = fm.temporaryDirectory
-            .appendingPathComponent("ba-click-update-\(ProcessInfo.processInfo.processIdentifier).sh")
+            .appendingPathComponent("ba-click-ex-update-\(ProcessInfo.processInfo.processIdentifier).sh")
         let logURL = logFileURL()
         guard writeHelperScript(to: helperURL) else {
             failAndOpenReleases("updateMountFailed", detach: mount)
@@ -326,10 +326,10 @@ final class UpdateManager: ObservableObject {
         try? process.run()
     }
 
-    /// A persistent (but small) update log in ~/Library/Logs/BA Click/.
+    /// A persistent (but small) update log in ~/Library/Logs/BA Click EX/.
     private func logFileURL() -> URL {
         let dir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/BA Click")
+            .appendingPathComponent("Library/Logs/BA Click EX")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("update.log")
     }
@@ -338,7 +338,7 @@ final class UpdateManager: ObservableObject {
     /// tests can assert on its safety invariants.
     static func helperScriptText() -> String {
         // Positional args ($1...$7) are supplied by spawnDetached; every path
-        // is double-quoted so spaces in e.g. "BA Click.app" are safe.
+        // is double-quoted so spaces in e.g. "BA Click EX.app" are safe.
         """
         #!/bin/bash
         set -u
@@ -370,8 +370,8 @@ final class UpdateManager: ObservableObject {
         # Swap atomically: copy the new app to a staging dir beside the old
         # one, then rename-swap — so a failed copy can't leave no app at all.
         APP_DIR="$(dirname "$CURRENT_APP")"
-        STAGE="$APP_DIR/.ba-click-update-stage"
-        OLD="$APP_DIR/.ba-click-update-old"
+        STAGE="$APP_DIR/.ba-click-ex-update-stage"
+        OLD="$APP_DIR/.ba-click-ex-update-old"
         rm -rf "$STAGE" "$OLD"
         if ditto "$NEW_APP" "$STAGE" && mv "$CURRENT_APP" "$OLD" && mv "$STAGE" "$CURRENT_APP"; then
           log "replaced $CURRENT_APP"

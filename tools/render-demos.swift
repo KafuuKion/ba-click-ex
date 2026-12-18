@@ -714,7 +714,7 @@ struct RenderDemosMain {
         try FileManager.default.createDirectory(at: snapshotDir, withIntermediateDirectories: true)
 
         let tempRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("ba-click-demos-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("ba-click-ex-demos-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
         print("[demo] rendering demo-default-click-trail.webp...")

@@ -1635,7 +1635,7 @@ final class SettingsPanelController: NSObject {
             backing: .buffered,
             defer: false
         )
-        let toolbar = NSToolbar(identifier: "BaClickSettingsToolbar")
+        let toolbar = NSToolbar(identifier: "BaClickEXSettingsToolbar")
         panel.toolbar = toolbar
         panel.toolbarStyle = .unifiedCompact
         panel.titleVisibility = .visible

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Runtime tuning parameters. Persisted to `~/Library/Application Support/BA Click/settings.json`
+/// Runtime tuning parameters. Persisted to `~/Library/Application Support/BA Click EX/settings.json`
 /// (or a local `settings.json` override beside the binary / cwd if present).
 @dynamicMemberLookup
 struct FXSettings: Codable {
@@ -445,34 +445,23 @@ struct FXSettings: Codable {
     static let knownKeys: Set<String> = Set(CodingKeys.allCases.map(\.rawValue)).union(ColorConfiguration.knownKeys)
     private static let ignoredLegacyKeys: Set<String> = ["forceTopmost", "typingCompatChromium", "typingCompatFirefox"]
 
-    private static func homeDirectoryURL() -> URL {
-        if let envHome = ProcessInfo.processInfo.environment["HOME"], !envHome.isEmpty {
-            return URL(fileURLWithPath: envHome)
-        }
-        return FileManager.default.homeDirectoryForCurrentUser
-    }
-
-    /// Standard macOS Application Support directory for BA Click:
-    /// `~/Library/Application Support/BA Click` (respecting overridden `$HOME` in tests).
+    /// Standard macOS Application Support directory for BA Click EX:
+    /// `~/Library/Application Support/BA Click EX` (respecting overridden `$HOME` in tests).
     static func appSupportDirectory() -> URL {
         let currentHome = FileManager.default.homeDirectoryForCurrentUser.path
         if let envHome = ProcessInfo.processInfo.environment["HOME"],
            !envHome.isEmpty,
            envHome != currentHome {
             return URL(fileURLWithPath: envHome)
-                .appendingPathComponent("Library/Application Support/BA Click", isDirectory: true)
+                .appendingPathComponent("Library/Application Support/BA Click EX", isDirectory: true)
         }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-        return base.appendingPathComponent("BA Click", isDirectory: true)
+        return base.appendingPathComponent("BA Click EX", isDirectory: true)
     }
 
     static func defaultSettingsURL() -> URL {
         appSupportDirectory().appendingPathComponent("settings.json")
-    }
-
-    static func legacyHomeSettingsURL() -> URL {
-        homeDirectoryURL().appendingPathComponent(".ba-click-mac-settings.json")
     }
 
     private static func localCandidateURLs() -> [URL] {
@@ -510,7 +499,6 @@ struct FXSettings: Codable {
     }
 
     static func load() -> FXSettings {
-        let fm = FileManager.default
         var sawExistingFile = false
 
         if let local = loadFirstValid(in: localCandidateURLs(), sawExistingFile: &sawExistingFile) {
@@ -518,28 +506,7 @@ struct FXSettings: Codable {
         }
 
         let standardURL = defaultSettingsURL()
-        let legacyURL = legacyHomeSettingsURL()
-
-        if !fm.fileExists(atPath: standardURL.path),
-           fm.fileExists(atPath: legacyURL.path) {
-            do {
-                try fm.createDirectory(
-                    at: standardURL.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
-                )
-                do {
-                    try fm.moveItem(at: legacyURL, to: standardURL)
-                } catch {
-                    try fm.copyItem(at: legacyURL, to: standardURL)
-                    try fm.removeItem(at: legacyURL)
-                }
-                dlog("[settings] migrated \(legacyURL.path) -> \(standardURL.path)")
-            } catch {
-                dlog("[settings] WARNING: failed to migrate \(legacyURL.path): \(error)")
-            }
-        }
-
-        if let standard = loadFirstValid(in: [standardURL, legacyURL], sawExistingFile: &sawExistingFile) {
+        if let standard = loadFirstValid(in: [standardURL], sawExistingFile: &sawExistingFile) {
             return standard
         }
 

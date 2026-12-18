@@ -8,21 +8,9 @@ import Foundation
 /// global mouse monitor + overlay on top of the first: double-drawn effects
 /// and racing settings writes.
 enum SingleInstance {
-    /// Lock file in `~/Library/Application Support/BA Click/ba-click-mac.lock`.
+    /// Lock file in `~/Library/Application Support/BA Click EX/ba-click-ex.lock`.
     static var defaultLockURL: URL {
-        FXSettings.appSupportDirectory().appendingPathComponent("ba-click-mac.lock")
-    }
-
-    /// Legacy lock file from versions prior to 2.3.1 (`~/.ba-click-mac.lock`).
-    static var legacyLockURL: URL {
-        let envHome = ProcessInfo.processInfo.environment["HOME"]
-        let homeURL: URL
-        if let envHome, !envHome.isEmpty {
-            homeURL = URL(fileURLWithPath: envHome)
-        } else {
-            homeURL = FileManager.default.homeDirectoryForCurrentUser
-        }
-        return homeURL.appendingPathComponent(".ba-click-mac.lock")
+        FXSettings.appSupportDirectory().appendingPathComponent("ba-click-ex.lock")
     }
 
     /// Descriptors holding our locks; keeping them open holds the lock.
@@ -33,23 +21,7 @@ enum SingleInstance {
     /// — even within one process — fails, since flock is per open file
     /// description; that is what the unit test relies on.
     @discardableResult
-    static func acquire(
-        lockURL: URL = SingleInstance.defaultLockURL,
-        legacyLockURL: URL? = nil
-    ) -> Bool {
-        let resolvedLegacy = legacyLockURL ?? (lockURL == defaultLockURL ? Self.legacyLockURL : nil)
-        if let legacy = resolvedLegacy,
-           FileManager.default.fileExists(atPath: legacy.path) {
-            let legacyFd = open(legacy.path, O_RDWR)
-            if legacyFd >= 0 {
-                if flock(legacyFd, LOCK_EX | LOCK_NB) != 0 {
-                    close(legacyFd)
-                    return false
-                }
-                close(legacyFd)
-                try? FileManager.default.removeItem(at: legacy)
-            }
-        }
+    static func acquire(lockURL: URL = SingleInstance.defaultLockURL) -> Bool {
         try? FileManager.default.createDirectory(
             at: lockURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
@@ -70,7 +42,7 @@ enum SingleInstance {
 
 /// Cross-process request to open the settings panel from a second launch.
 enum InstanceActivation {
-    static let showSettingsNotification = Notification.Name("local.ba-click-mac.show-settings")
+    static let showSettingsNotification = Notification.Name("local.ba-click-ex.show-settings")
 
     static func requestShowSettings() {
         DistributedNotificationCenter.default().postNotificationName(

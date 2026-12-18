@@ -13,7 +13,7 @@ struct DisabledApp: Codable, Equatable, Identifiable {
 }
 
 enum DisabledAppResolver {
-    static let ownBundleIdentifier = "local.ba-click-mac"
+    static let ownBundleIdentifier = "local.ba-click-ex"
 
     static func from(url: URL) -> DisabledApp? {
         guard let appURL = applicationURL(from: url) else { return nil }

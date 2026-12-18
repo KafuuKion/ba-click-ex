@@ -25,7 +25,7 @@ enum L10n {
     }
 
     static let entries: [String: (zh: String, en: String, ja: String)] = [
-        "panelTitle": ("BA Click 设置", "BA Click Settings", "BA Click 設定"),
+        "panelTitle": ("BA Click EX 设置", "BA Click EX Settings", "BA Click EX 設定"),
         "enableEffects": ("启用效果", "Enable Effects", "エフェクトを有効にする"),
         "launchAtLogin": ("开机自启", "Launch at Login", "ログイン時に起動"),
         "rightClickEffect": ("右键点击效果", "Right-Click Effect", "右クリックエフェクト"),
@@ -90,7 +90,7 @@ enum L10n {
         "removeTheme": ("移除", "Remove", "削除"),
         "refreshRate": ("效果刷新率", "Refresh Rate", "リフレッシュレート"),
         "openPanel": ("打开管理面板", "Open Management Panel", "管理パネルを開く"),
-        "quit": ("退出 BA Click", "Quit BA Click", "BA Click を終了"),
+        "quit": ("退出 BA Click EX", "Quit BA Click EX", "BA Click EX を終了"),
         "disableEffects": ("停用特效", "Disable Effects", "エフェクトを無効にする"),
         "resetToDefaults": ("恢复默认设置", "Reset to Defaults", "デフォルトに戻す"),
         "resetConfirm": ("确定要把全部特效参数恢复为默认值吗?", "Reset ALL effect settings to their defaults?", "すべてのエフェクト設定をデフォルトに戻しますか?"),
@@ -109,7 +109,7 @@ enum L10n {
         "updateNotPossible": ("无法自动更新，已打开 GitHub Releases", "Auto-update unavailable — opened GitHub Releases", "自動更新できませんでした。GitHub Releases を開きました"),
         "updateDownloadFailed": ("更新下载失败，已打开 GitHub Releases", "Download failed — opened GitHub Releases", "ダウンロードに失敗しました。GitHub Releases を開きました"),
         "updateMountFailed": ("更新安装失败，已打开 GitHub Releases", "Install failed — opened GitHub Releases", "インストールに失敗しました。GitHub Releases を開きました"),
-        "homebrewUpdate": ("本副本由 Homebrew 安装，请在终端运行 brew upgrade --cask ba-click", "Installed via Homebrew — run `brew upgrade --cask ba-click` in Terminal", "Homebrewでインストールされているため、ターミナルで brew upgrade --cask ba-click を実行してください"),
+        "homebrewUpdate": ("本副本由 Homebrew 安装，请在终端运行 brew upgrade --cask ba-click-ex", "Installed via Homebrew — run `brew upgrade --cask ba-click-ex` in Terminal", "Homebrewでインストールされているため、ターミナルで brew upgrade --cask ba-click-ex を実行してください"),
         "clickCountEnabled": ("点击统计", "Click Statistics", "クリック統計"),
         "clickCountLabel": ("已点击 %d 次", "Clicked %d times", "%d 回クリック"),
         "language": ("语言", "Language", "言語"),

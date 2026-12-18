@@ -9,7 +9,7 @@ guard SingleInstance.acquire() else {
     // binary next to the installed app) must not stack another overlay. Ask
     // the instance that owns the lock to bring up its settings panel, then
     // leave without touching AppKit.
-    dlog("[instance] another BA Click is already running — requesting settings panel")
+    dlog("[instance] another BA Click EX is already running — requesting settings panel")
     InstanceActivation.requestShowSettings()
     exit(0)
 }

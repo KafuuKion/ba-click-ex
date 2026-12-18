@@ -1299,7 +1299,7 @@ final class TypingMonitor {
     var compatOptions = TypingCompatOptions()
 
     private var keyMonitor: Any?
-    private let axQueue = DispatchQueue(label: "local.ba-click-mac.caret", qos: .userInteractive)
+    private let axQueue = DispatchQueue(label: "local.ba-click-ex.caret", qos: .userInteractive)
     private var axManualEnabledPIDs: Set<pid_t> = []
     private var axEnhancedEnabledPIDs: Set<pid_t> = []
     private var appKindByPID: [pid_t: TypingAppKind] = [:]

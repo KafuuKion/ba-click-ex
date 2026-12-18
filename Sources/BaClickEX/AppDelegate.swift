@@ -198,7 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         activityToken = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated],
-            reason: "ba-click overlay: keep rendering and mouse handling live"
+            reason: "ba-click-ex overlay: keep rendering and mouse handling live"
         )
 
         screenshotUIMonitor.onChange = { [weak self] _ in
@@ -263,7 +263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func setupHUDAndHousekeeping() {
         if getenv("BA_SHOW_HUD") != nil, let primaryOverlay = overlays.first {
-            let label = NSTextField(labelWithString: "ba-click status")
+            let label = NSTextField(labelWithString: "ba-click-ex status")
             label.frame = NSRect(x: 20, y: primaryOverlay.screenFrame.height - 50, width: 800, height: 26)
             label.isBezeled = false
             label.drawsBackground = false
@@ -322,7 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mouseMonitor = monitor
         syncTypingMonitor()
 
-        if getenv("BA_CLICK_LOOP") != nil {
+        if getenv("BA_CLICK_EX_LOOP") != nil {
             let loop = Timer(timeInterval: 0.9, repeats: true) { [weak self] _ in
                 guard let self, self.acceptsEffectInput else { return }
                 guard let screenFrame = NSScreen.main?.frame ?? NSScreen.screens.first?.frame else { return }

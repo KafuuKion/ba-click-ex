@@ -388,7 +388,7 @@ func testSettingsPanelCloseHotkey() {
 
 func testSettingsStore() {
     let tmp = FileManager.default.temporaryDirectory
-        .appendingPathComponent("baclick-store-\(UUID().uuidString)")
+        .appendingPathComponent("baclick-ex-store-\(UUID().uuidString)")
     try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
     let oldCwd = FileManager.default.currentDirectoryPath
     defer {
@@ -491,13 +491,13 @@ func testVersionCompare() {
 }
 
 func testAppInfoVersion() {
-    expect(AppInfo.fallbackVersion == "2.5.0", "fallbackVersion is the current fork release")
-    expect(UpdateManager.normalizeVersion(AppInfo.fallbackVersion) == [2, 5, 0], "fallbackVersion is three-part")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "2.4.0") == 1, "2.5.0 is after 2.4.0")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "1.0.0") == 1, "2.5.0 is after upstream 1.0.0")
-    expect(AppInfo.repoURL.absoluteString.contains("KafuuKion/ba-click-mac"), "repo URL is this fork")
-    expect(AppInfo.releasesURL.absoluteString.contains("KafuuKion/ba-click-mac"), "releases URL is this fork")
-    expect(AppInfo.latestReleaseAPI.absoluteString.contains("KafuuKion/ba-click-mac"), "latest-release API is this fork")
+    expect(AppInfo.fallbackVersion == "3.0.0", "fallbackVersion is the current fork release")
+    expect(UpdateManager.normalizeVersion(AppInfo.fallbackVersion) == [3, 0, 0], "fallbackVersion is three-part")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "2.5.0") == 1, "3.0.0 is after 2.5.0")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "1.0.0") == 1, "3.0.0 is after upstream 1.0.0")
+    expect(AppInfo.repoURL.absoluteString.contains("KafuuKion/ba-click-ex"), "repo URL is this fork")
+    expect(AppInfo.releasesURL.absoluteString.contains("KafuuKion/ba-click-ex"), "releases URL is this fork")
+    expect(AppInfo.latestReleaseAPI.absoluteString.contains("KafuuKion/ba-click-ex"), "latest-release API is this fork")
     expect(!AppInfo.repoURL.absoluteString.contains("HarryHello"), "repo URL does not point at upstream")
 }
 
@@ -513,9 +513,9 @@ func testL10nJapanese() {
     L10n.language = .ja
     expect(L10n.t("quit").hasSuffix("終了"), "L10n: ja override resolves")
     L10n.language = .en
-    expect(L10n.t("quit") == "Quit BA Click", "L10n: en override resolves")
+    expect(L10n.t("quit") == "Quit BA Click EX", "L10n: en override resolves")
     L10n.language = .zh
-    expect(L10n.t("quit") == "退出 BA Click", "L10n: zh override resolves")
+    expect(L10n.t("quit") == "退出 BA Click EX", "L10n: zh override resolves")
     L10n.language = .system
 }
 
@@ -556,15 +556,15 @@ func testUpdateHelperScript() {
 
     // Atomic swap with rollback: stage a copy first, rename-swap, restore the
     // old app if the swap fails. The old delete-then-copy must stay gone.
-    expect(script.contains(".ba-click-update-stage"), "helper: stages the new app beside the old one")
-    expect(script.contains(".ba-click-update-old"), "helper: keeps the old app until the swap succeeds")
+    expect(script.contains(".ba-click-ex-update-stage"), "helper: stages the new app beside the old one")
+    expect(script.contains(".ba-click-ex-update-old"), "helper: keeps the old app until the swap succeeds")
     expect(script.contains("mv \"$OLD\" \"$CURRENT_APP\""), "helper: rolls back on failed swap")
     expect(!script.contains("rm -rf \"$CURRENT_APP\""), "helper: never deletes the running app up front")
 
     // Args are positional; $1..$7 must stay in sync with spawnDetached.
     expect(script.contains("APP_PID=\"$1\""), "helper: reads pid argument")
     expect(script.contains("SELF=\"$7\""), "helper: reads self-path argument")
-    expect(script.contains("KafuuKion/ba-click-mac"), "helper: fallback Releases page is this fork")
+    expect(script.contains("KafuuKion/ba-click-ex"), "helper: fallback Releases page is this fork")
     expect(!script.contains("HarryHello/ba-click-mac"), "helper: fallback Releases page is not upstream")
 }
 
@@ -653,16 +653,12 @@ func testScreenGeometryRouting() {
 
 func testSingleInstanceLock() {
     expect(
-        SingleInstance.defaultLockURL.path.hasSuffix("/Library/Application Support/BA Click/ba-click-mac.lock"),
+        SingleInstance.defaultLockURL.path.hasSuffix("/Library/Application Support/BA Click EX/ba-click-ex.lock"),
         "defaultLockURL lives in Application Support"
-    )
-    expect(
-        SingleInstance.legacyLockURL.lastPathComponent == ".ba-click-mac.lock",
-        "legacyLockURL points to old home dotfile"
     )
 
     let dir = FileManager.default.temporaryDirectory
-        .appendingPathComponent("baclick-tests-\(UUID().uuidString)")
+        .appendingPathComponent("baclick-ex-tests-\(UUID().uuidString)")
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
     let lock = dir.appendingPathComponent("instance.lock")
@@ -675,86 +671,55 @@ func testSingleInstanceLock() {
     )
 
     // Creates missing parent directories automatically.
-    let nestedLock = dir.appendingPathComponent("nested/app-support/ba-click-mac.lock")
+    let nestedLock = dir.appendingPathComponent("nested/app-support/ba-click-ex.lock")
     expect(SingleInstance.acquire(lockURL: nestedLock), "acquire creates missing parent directories")
     expect(FileManager.default.fileExists(atPath: nestedLock.path), "nested lock file created")
-
-    // Unlocked stale legacy lock is cleaned up and new lock succeeds.
-    let unlockedLegacy = dir.appendingPathComponent("legacy-unlocked.lock")
-    FileManager.default.createFile(atPath: unlockedLegacy.path, contents: Data())
-    let afterUnlockedNew = dir.appendingPathComponent("new-after-unlocked.lock")
-    expect(
-        SingleInstance.acquire(lockURL: afterUnlockedNew, legacyLockURL: unlockedLegacy),
-        "acquire cleans up unlocked legacy lock"
-    )
-    expect(!FileManager.default.fileExists(atPath: unlockedLegacy.path), "unlocked legacy lock removed")
-
-    // Held legacy lock (e.g. older running version) blocks new instance.
-    let heldLegacy = dir.appendingPathComponent("legacy-held.lock")
-    expect(SingleInstance.acquire(lockURL: heldLegacy), "legacy lock acquired")
-    let afterHeldNew = dir.appendingPathComponent("new-after-held.lock")
-    expect(
-        !SingleInstance.acquire(lockURL: afterHeldNew, legacyLockURL: heldLegacy),
-        "held legacy lock refuses new instance"
-    )
-    expect(FileManager.default.fileExists(atPath: heldLegacy.path), "held legacy lock kept intact")
 }
 
-func testSettingsStorageMigration() {
+func testSettingsStorage() {
     let fm = FileManager.default
     let tmp = fm.temporaryDirectory
-        .appendingPathComponent("baclick-storage-\(UUID().uuidString)")
+        .appendingPathComponent("baclick-ex-storage-\(UUID().uuidString)")
     try? fm.createDirectory(at: tmp, withIntermediateDirectories: true)
     let oldCwd = fm.currentDirectoryPath
     let standardURL = FXSettings.defaultSettingsURL()
     let appSupportDir = FXSettings.appSupportDirectory()
-    let legacyURL = FXSettings.legacyHomeSettingsURL()
 
     defer {
         fm.changeCurrentDirectoryPath(oldCwd)
         try? fm.removeItem(at: tmp)
-        try? fm.removeItem(at: legacyURL)
         try? fm.removeItem(at: standardURL)
     }
 
     fm.changeCurrentDirectoryPath(tmp.path)
     try? fm.removeItem(at: standardURL)
-    try? fm.removeItem(at: legacyURL)
 
     expect(
-        standardURL.path.hasSuffix("/Library/Application Support/BA Click/settings.json"),
+        standardURL.path.hasSuffix("/Library/Application Support/BA Click EX/settings.json"),
         "defaultSettingsURL uses standard Application Support path"
     )
     expect(
-        legacyURL.lastPathComponent == ".ba-click-mac-settings.json",
-        "legacyHomeSettingsURL points to old dotfile"
-    )
-    expect(
         FXSettings.persistURL() == standardURL,
-        "persistURL falls back to Application Support instead of home dotfile"
+        "persistURL targets Application Support"
     )
 
-    // 1. One-time automatic migration from ~/.ba-click-mac-settings.json.
-    try? #"{"trailScale": 4.2}"#.write(to: legacyURL, atomically: true, encoding: .utf8)
-    let migrated = FXSettings.load()
-    expect(approx(migrated.trailScale, 4.2), "migration loads legacy user settings")
-    expect(fm.fileExists(atPath: standardURL.path), "migration moves settings into Application Support")
-    expect(!fm.fileExists(atPath: legacyURL.path), "migration removes legacy dotfile from home root")
+    // 1. FXSettings.load() writes defaults to Application Support when absent.
+    let initial = FXSettings.load()
+    expect(approx(initial.trailScale, FXSettings().trailScale), "load returns defaults when absent")
+    expect(fm.fileExists(atPath: standardURL.path), "load writes default settings into Application Support")
 
-    // 2. Existing standard settings.json is never clobbered by a leftover legacy dotfile.
+    // 2. Existing standard settings.json is loaded and never clobbered.
     try? #"{"trailScale": 3.1}"#.write(to: standardURL, atomically: true, encoding: .utf8)
-    try? #"{"trailScale": 9.1}"#.write(to: legacyURL, atomically: true, encoding: .utf8)
     let kept = FXSettings.load()
-    expect(approx(kept.trailScale, 3.1), "existing standard settings.json takes precedence")
+    expect(approx(kept.trailScale, 3.1), "existing standard settings.json loads cleanly")
     if let data = try? Data(contentsOf: standardURL),
        let decoded = try? JSONDecoder().decode(FXSettings.self, from: data) {
         expect(approx(decoded.trailScale, 3.1), "standard settings.json is not overwritten")
     } else {
         expect(false, "standard settings.json remains readable")
     }
-    try? fm.removeItem(at: legacyURL)
 
-    // 3. SettingsStore.persist() creates the BA Click directory when absent.
+    // 3. SettingsStore.persist() creates the BA Click EX directory when absent.
     try? fm.removeItem(at: appSupportDir)
     let store = SettingsStore()
     store.model.trailScale = 6.4
@@ -1022,22 +987,22 @@ func testHomebrewInstallDetection() {
     // /Applications — self-update must be refused for those paths.
     expect(
         UpdateManager.isHomebrewInstall(
-            bundlePath: "/opt/homebrew/Caskroom/ba-click/1.0.0/BA Click.app"
+            bundlePath: "/opt/homebrew/Caskroom/ba-click-ex/1.0.0/BA Click EX.app"
         ),
         "homebrew: Apple Silicon Caskroom path detected"
     )
     expect(
         UpdateManager.isHomebrewInstall(
-            bundlePath: "/usr/local/Caskroom/ba-click/1.0.0/BA Click.app"
+            bundlePath: "/usr/local/Caskroom/ba-click-ex/1.0.0/BA Click EX.app"
         ),
         "homebrew: Intel Caskroom path detected"
     )
     expect(
-        !UpdateManager.isHomebrewInstall(bundlePath: "/Applications/BA Click.app"),
+        !UpdateManager.isHomebrewInstall(bundlePath: "/Applications/BA Click EX.app"),
         "homebrew: plain /Applications install not detected"
     )
     expect(
-        !UpdateManager.isHomebrewInstall(bundlePath: "/tmp/build/BA Click.app"),
+        !UpdateManager.isHomebrewInstall(bundlePath: "/tmp/build/BA Click EX.app"),
         "homebrew: dev bundle location not detected"
     )
 }
@@ -1114,7 +1079,7 @@ func testFXSettings() {
     expect(defaults.refreshRate == 60, "default refreshRate = 60")
 
     let tmp = FileManager.default.temporaryDirectory
-        .appendingPathComponent("baclick-tests-\(UUID().uuidString)")
+        .appendingPathComponent("baclick-ex-tests-\(UUID().uuidString)")
     try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
     let oldCwd = FileManager.default.currentDirectoryPath
     defer {
@@ -2253,7 +2218,7 @@ func testCaretLocatorValidation() {
     expect(CaretLocator.classifyApp(bundleID: "com.apple.TextEdit", bundleURL: nil) == .native, "TextEdit classified as native")
 
     do {
-        let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("ba-click-bundle-\(UUID().uuidString)")
+        let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("ba-click-ex-bundle-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmpRoot) }
 
         let electronApp = tmpRoot.appendingPathComponent("ElectronProbe.app")
@@ -2762,7 +2727,7 @@ func testTypingSettingsAndColorPresets() {
     expect(decoded.typingEnhancedAXApps.count == 1 && decoded.typingEnhancedAXApps[0].bundleIdentifier == "com.custom.app", "typingEnhancedAXApps decodes custom list")
 
     do {
-        let tmpAppRoot = FileManager.default.temporaryDirectory.appendingPathComponent("ba-click-enhanced-test-\(UUID().uuidString)")
+        let tmpAppRoot = FileManager.default.temporaryDirectory.appendingPathComponent("ba-click-ex-enhanced-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmpAppRoot) }
         let fakeApp = tmpAppRoot.appendingPathComponent("ProbeEditor.app")
         let contentsDir = fakeApp.appendingPathComponent("Contents")
@@ -3077,7 +3042,7 @@ testDrawPacer()
 testScreenGeometryRouting()
 testScreenshotUIMonitor()
 testSingleInstanceLock()
-testSettingsStorageMigration()
+testSettingsStorage()
 testClickButtonColorAndHoldFeatures()
 testClickShardSpreadAndLifetime()
 testPerformanceRefactorPipelinesAndMonitors()

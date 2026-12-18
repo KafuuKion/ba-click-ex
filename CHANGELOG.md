@@ -1,10 +1,19 @@
 # Changelog
 
-All notable changes to **BA Click** — the native macOS (Swift + Metal) version of the Blue Archive click effect + cursor trail.
+All notable changes to **BA Click EX** — the native macOS (Swift + Metal) version of the Blue Archive click effect + cursor trail.
 
 ---
 
 ## [Unreleased]
+
+## [3.0.0] - 2026-12-18
+
+### Changed / 全面更名与标识迁移
+- **应用与仓库正式更名为 BA Click EX（`ba-click-ex`）**：
+  - 统一 `CFBundleDisplayName` / `CFBundleName` 为 `BA Click EX`、`CFBundleIdentifier` 为 `local.ba-click-ex`、可执行文件为 `BaClickEX`、`.app` 产物为 `BA Click EX.app`、DMG 产物为 `BA-Click-EX-<version>-<arch>.dmg`（卷名 `BA Click EX`）。
+  - 源码目录重命名为 `Sources/BaClickEX/`；`AppInfo.swift`、`UpdateManager.swift`、`SingleInstance.swift`、`DisabledApps.swift`、`SettingsStore.swift`、`TypingMonitor.swift`、`SettingsPanel.swift`、`AppDelegate.swift`、`L10n.swift`、`build.sh`、`test.sh` 等全面切换至 `KafuuKion/ba-click-ex` 与 `BA_CLICK_EX_*` 环境变量。
+  - 配置、单实例锁与更新日志路径切换为 `~/Library/Application Support/BA Click EX/`（`settings.json` / `ba-click-ex.lock` / `themes/`）与 `~/Library/Logs/BA Click EX/update.log`，并移除源码内旧版 `ba-click-mac` 兼容路径代码。
+  - **升级提示**：由于 `CFBundleIdentifier` 变更为 `local.ba-click-ex`，升级后需在 **系统设置 → 隐私与安全性 → 辅助功能** 中重新授予一次权限。
 
 ## [2.5.0] - 2026-12-18
 

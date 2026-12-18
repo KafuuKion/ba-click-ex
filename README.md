@@ -1,8 +1,8 @@
-# BA Click for macOS
+# BA Click EX for macOS
 
 原生 macOS（Swift + Metal）**蔚蓝档案（Blue Archive）** 鼠标点击特效、指针尾迹与打字按键特效悬浮层。
 
-> 基于 [HarryHello/ba-click-mac](https://github.com/HarryHello/ba-click-mac) 二次开发 · 当前版本：**v2.5.0** · [与上游对比](https://github.com/HarryHello/ba-click-mac/compare/main...KafuuKion:ba-click-mac:main)
+> 基于 [HarryHello/ba-click-mac](https://github.com/HarryHello/ba-click-mac) 二次开发 · 当前版本：**v3.0.0** · [与上游对比](https://github.com/HarryHello/ba-click-mac/compare/main...KafuuKion:ba-click-ex:main)
 
 ---
 
@@ -46,14 +46,14 @@
 ### 原生 macOS 体验
 - **全新侧边栏设置面板**：适配 macOS 26/27 Liquid Glass 风格，按「通用 / 配色与主题 / 点击效果 / 尾迹与辉光 / 粒子特效 / 打字特效」6 大分类清晰排布。
 - **截图与录屏友好**：自动避开系统截屏与 Snipaste 等工具的窗口识别，不抢占焦点。
-- **实用小功能**：按应用禁用列表（支持拖入 `.app`）、点击次数统计、开机自启、中文 / English / 日本語 界面、应用内检查更新，配置自动保存在标准目录 `~/Library/Application Support/BA Click/settings.json`。
+- **实用小功能**：按应用禁用列表（支持拖入 `.app`）、点击次数统计、开机自启、中文 / English / 日本語 界面、应用内检查更新，配置自动保存在标准目录 `~/Library/Application Support/BA Click EX/settings.json`。
 
 ---
 
 ## 安装与使用
 
 ### 直接下载
-前往 [GitHub Releases](https://github.com/KafuuKion/ba-click-mac/releases/latest) 下载对应芯片版本（`arm64` 适用于 Apple Silicon，`x64` 适用于 Intel）的 DMG，拖入 `/Applications` 即可。
+前往 [GitHub Releases](https://github.com/KafuuKion/ba-click-ex/releases/latest) 下载对应芯片版本（`arm64` 适用于 Apple Silicon，`x64` 适用于 Intel）的 DMG，拖入 `/Applications` 即可。
 
 - 系统要求：**macOS 14 及以上**。
 - 首次打开自签名应用：右键点击应用选择 **打开**，或在 **系统设置 → 隐私与安全性** 中点击 **仍要打开**。
@@ -61,6 +61,6 @@
 
 ### 本地构建
 ```bash
-./build.sh --app    # 构建应用至 build/BaClickMac.app
+./build.sh --app    # 构建应用至 build/BA Click EX.app
 ./test.sh           # 运行单元测试
 ```

@@ -331,7 +331,7 @@ final class SettingsStore: ObservableObject {
 /// enabled; legacy plist registrations migrate to SMAppService on the next
 /// toggle.
 enum LoginItem {
-    static let label = "local.ba-click-mac"
+    static let label = "local.ba-click-ex"
 
     static var plistURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
