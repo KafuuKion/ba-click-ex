@@ -1,25 +1,103 @@
 import AppKit
-import MetalKit
 import QuartzCore
 import CoreGraphics
 import simd
 
-/// MTKView that reports itself as non-opaque so AppKit/WindowServer
-/// keeps the overlay transparent.
-final class TransparentMTKView: MTKView {
+/// Click-through transparent NSView backed directly by a triple-buffered
+/// `CAMetalLayer` so rendering and drawable acquisition run off the main thread.
+final class OverlayMetalView: NSView {
+    let metalLayer = CAMetalLayer()
+    var onGeometryChange: ((CGSize, CGFloat) -> Void)?
+    private var cap4KEnabled: Bool
+    private var defaultBackingScale: CGFloat
+    private var lastReportedBounds: CGSize = .zero
+    private var lastReportedScale: CGFloat = 0
+
     override var isOpaque: Bool { false }
+    override var wantsUpdateLayer: Bool { true }
+
+    override func makeBackingLayer() -> CALayer {
+        metalLayer
+    }
+
+    init(frame: NSRect, device: MTLDevice, cap4K: Bool, defaultBackingScale: CGFloat) {
+        self.cap4KEnabled = cap4K
+        self.defaultBackingScale = max(1.0, defaultBackingScale)
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .duringViewResize
+
+        metalLayer.device = device
+        metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.framebufferOnly = true
+        metalLayer.isOpaque = false
+        metalLayer.backgroundColor = NSColor.clear.cgColor
+        // 3 drawables + completion-gated present() prevents both WindowServer
+        // fence stalls and drawable-pool starvation on the render queue.
+        metalLayer.maximumDrawableCount = 3
+        metalLayer.displaySyncEnabled = true
+        metalLayer.presentsWithTransaction = false
+        updateDrawableSize(cap4K: cap4K)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @discardableResult
+    func updateDrawableSize(cap4K: Bool) -> (drawableSize: CGSize, effectiveScale: CGFloat) {
+        cap4KEnabled = cap4K
+        let backingScale = window?.backingScaleFactor ?? defaultBackingScale
+        let size = bounds.size
+        let targetSize = Renderer.resolvedDrawableSize(
+            boundsSize: size,
+            backingScale: backingScale,
+            cap4K: cap4K
+        )
+        let effectiveScale = size.width > 0
+            ? max(1.0, targetSize.width / size.width)
+            : max(1.0, backingScale)
+        if metalLayer.contentsScale != effectiveScale {
+            metalLayer.contentsScale = effectiveScale
+        }
+        if !metalLayer.drawableSize.equalTo(targetSize) {
+            metalLayer.drawableSize = targetSize
+        }
+        if !lastReportedBounds.equalTo(size) || abs(lastReportedScale - effectiveScale) > 0.001 {
+            lastReportedBounds = size
+            lastReportedScale = effectiveScale
+            onGeometryChange?(size, effectiveScale)
+        }
+        return (targetSize, effectiveScale)
+    }
+
+    func reapplyTransparency() {
+        wantsLayer = true
+        metalLayer.isOpaque = false
+        metalLayer.backgroundColor = NSColor.clear.cgColor
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        wantsLayer = true
-        layer?.isOpaque = false
-        layer?.backgroundColor = NSColor.clear.cgColor
+        reapplyTransparency()
+        updateDrawableSize(cap4K: cap4KEnabled)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        reapplyTransparency()
+        updateDrawableSize(cap4K: cap4KEnabled)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateDrawableSize(cap4K: cap4KEnabled)
     }
 
     override func updateLayer() {
         super.updateLayer()
-        layer?.isOpaque = false
-        layer?.backgroundColor = NSColor.clear.cgColor
+        reapplyTransparency()
     }
 }
 
@@ -30,11 +108,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// configuration, so each display carries its own.
     private final class Overlay {
         let window: NSWindow
-        let view: TransparentMTKView
+        let view: OverlayMetalView
         let renderer: Renderer
         var screenFrame: NSRect
 
-        init(window: NSWindow, view: TransparentMTKView, renderer: Renderer, screenFrame: NSRect) {
+        init(window: NSWindow, view: OverlayMetalView, renderer: Renderer, screenFrame: NSRect) {
             self.window = window
             self.view = view
             self.renderer = renderer
@@ -84,6 +162,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// GPU) ticks slow down and the trail head would lag the cursor — this
     /// skips every second DRAW while sampling stays full-rate.
     private var drawPacer = DrawPacer()
+    private var loadProtection = LoadProtectionController()
+    private var lastSeenMetricsSeq: [ObjectIdentifier: UInt64] = [:]
+    private var lastLoadDecision = LoadProtectionDecision.normal
+    private let gpuMonitor = SystemGPUMonitor()
+    private let windowDragDetector = WindowDragDetector()
+    private var loadPaused = false
+    private var windowDragPaused = false
+    private var idleHidden = false
+    private var overlaysOrderedOut = false
+    private var idleHideTimer: Timer?
+    private static let idleHideDelay: TimeInterval = 0.5
     /// Last renderTick timestamp — the stall watchdog judges by this, NOT by
     /// lastDrawTime: skipped draws are intentional, a silent tick loop is not.
     private var lastRenderTickTime: TimeInterval = 0
@@ -197,7 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         activityToken = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiated],
+            options: [.userInitiatedAllowingIdleSystemSleep],
             reason: "ba-click-ex overlay: keep rendering and mouse handling live"
         )
 
@@ -209,6 +298,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupLifecycleObservers()
         setupHUDAndHousekeeping()
         setupInputMonitors()
+        setupLoadAndDragMonitors()
+        syncOverlayVisibility()
+    }
+
+    private func setupLoadAndDragMonitors() {
+        gpuMonitor.onSample = { [weak self] percent, now in
+            guard let self else { return }
+            let policy = LoadProtectionPolicy.from(self.cachedSettings)
+            guard self.effectsAllowed, policy.enabled else { return }
+            self.loadProtection.recordSystemGPUUtilization(percent, at: now, policy: policy)
+            let decision = self.loadProtection.decision(
+                at: now,
+                pacerDegraded: self.drawPacer.degraded,
+                policy: policy
+            )
+            self.lastLoadDecision = decision
+            if decision.pauseRendering != self.loadPaused {
+                self.loadPaused = decision.pauseRendering
+                self.syncOverlayVisibility()
+            }
+        }
+        windowDragDetector.onWindowDragChanged = { [weak self] isDragging in
+            guard let self else { return }
+            let shouldPause = isDragging
+                && self.effectsAllowed
+                && self.cachedSettings.highLoadProtectionEnabled
+                && self.cachedSettings.highLoadHideOnWindowDrag
+            guard shouldPause != self.windowDragPaused else { return }
+            self.windowDragPaused = shouldPause
+            self.syncOverlayVisibility()
+        }
+        syncGPUMonitor()
+    }
+
+    private func syncGPUMonitor() {
+        if effectsAllowed && cachedSettings.highLoadProtectionEnabled {
+            gpuMonitor.start()
+        } else {
+            gpuMonitor.stop()
+            if loadPaused {
+                loadPaused = false
+            }
+        }
     }
 
     private func setupLifecycleObservers() {
@@ -228,10 +360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard !self.screenshotUIMonitor.isActive else { return }
                 self.updateOverlayGeometry()
                 self.updateFullscreenState()
-                guard !self.fullscreenHidden, !self.screenshotUIMonitor.isActive else { return }
-                self.startRenderTimer()
-                self.reapplyTransparency()
-                self.overlays.forEach { $0.window.orderFrontRegardless() }
+                self.syncOverlayVisibility()
                 self.refreshTypingMonitorOnActivation()
             }
         }
@@ -281,6 +410,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if self.housekeepingTickCount % 10 == 0 {
                 self.refreshListedAppBlock()
             }
+            if (NSEvent.pressedMouseButtons & 1) == 0 {
+                self.windowDragDetector.endDrag()
+            }
+            if self.loadPaused {
+                let policy = LoadProtectionPolicy.from(self.cachedSettings)
+                let decision = self.loadProtection.decision(
+                    at: CACurrentMediaTime(),
+                    pacerDegraded: self.drawPacer.degraded,
+                    policy: policy
+                )
+                self.lastLoadDecision = decision
+                if !decision.pauseRendering {
+                    self.loadPaused = false
+                    self.syncOverlayVisibility()
+                }
+            }
             self.checkStall()
         }
         timer.tolerance = 0.1
@@ -292,22 +437,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setupInputMonitors() {
         let monitor = MouseMonitor()
         monitor.onMouseDown = { [weak self] point in
-            guard let self, self.acceptsEffectInput else { return }
+            guard let self else { return }
+            if self.effectsAllowed,
+               !self.screenshotUIMonitor.isActive,
+               !self.fullscreenHidden,
+               self.cachedSettings.highLoadProtectionEnabled,
+               self.cachedSettings.highLoadHideOnWindowDrag,
+               let primaryHeight = self.primaryScreenHeight {
+                self.windowDragDetector.beginPotentialDrag(
+                    at: point,
+                    primaryScreenHeight: primaryHeight,
+                    overlayWindowNumbers: self.overlayWindowNumbers
+                )
+            }
+            guard self.acceptsEffectInput else { return }
+            self.wakeOverlaysForEffect()
             self.startRenderTimer()
             self.addClick(at: point, button: .left)
         }
+        monitor.onLeftMouseUp = { [weak self] in
+            self?.windowDragDetector.endDrag()
+        }
         monitor.onRightMouseDown = { [weak self] point in
             guard let self, self.acceptsEffectInput, self.cachedSettings.rightClickEnabled else { return }
+            self.wakeOverlaysForEffect()
             self.startRenderTimer()
             self.addClick(at: point, button: .right)
         }
         monitor.onMiddleMouseDown = { [weak self] point in
             guard let self, self.acceptsEffectInput, self.cachedSettings.middleClickEnabled else { return }
+            self.wakeOverlaysForEffect()
             self.startRenderTimer()
             self.addClick(at: point, button: .middle)
         }
         monitor.onMouseDrag = { [weak self] in
-            guard let self, self.acceptsEffectInput else { return }
+            guard let self else { return }
+            if self.effectsAllowed,
+               !self.screenshotUIMonitor.isActive,
+               !self.fullscreenHidden,
+               self.cachedSettings.highLoadProtectionEnabled,
+               self.cachedSettings.highLoadHideOnWindowDrag {
+                self.windowDragDetector.pointerMoved(
+                    to: NSEvent.mouseLocation,
+                    overlayWindowNumbers: self.overlayWindowNumbers
+                )
+            }
+            guard self.acceptsEffectInput else { return }
+            self.wakeOverlaysForEffect()
             self.startRenderTimer()
         }
         monitor.onMouseMove = { [weak self] in
@@ -316,6 +492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                   self.cachedSettings.trailAlwaysVisible || !self.cachedSettings.shardsOnlyWhenHolding else {
                 return
             }
+            self.wakeOverlaysForEffect()
             self.startRenderTimer()
         }
         monitor.start(motionWakeMode: desiredIdleMotionWakeMode())
@@ -326,6 +503,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let loop = Timer(timeInterval: 0.9, repeats: true) { [weak self] _ in
                 guard let self, self.acceptsEffectInput else { return }
                 guard let screenFrame = NSScreen.main?.frame ?? NSScreen.screens.first?.frame else { return }
+                self.wakeOverlaysForEffect()
                 self.startRenderTimer()
                 self.addClick(at: NSPoint(x: screenFrame.midX, y: screenFrame.midY))
             }
@@ -378,26 +556,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // up; keep the fresh windows transparent until the UI exits.
         panel.alphaValue = screenshotUIMonitor.isActive ? 0 : 1
 
-        let view = TransparentMTKView(frame: NSRect(origin: .zero, size: frame.size), device: device)
-        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-        view.layer?.isOpaque = false
-        view.layer?.backgroundColor = NSColor.clear.cgColor
-        if let metalLayer = view.layer as? CAMetalLayer {
-            // Cap swapchain depth at 2 drawables so WindowServer doesn't queue
-            // stale top-layer overlay frames during heavy GPU load.
-            metalLayer.maximumDrawableCount = 2
+        let view = OverlayMetalView(
+            frame: NSRect(origin: .zero, size: frame.size),
+            device: device,
+            cap4K: cachedSettings.overlayCap4KEnabled,
+            defaultBackingScale: screen.backingScaleFactor
+        )
+        let geometry = view.updateDrawableSize(cap4K: cachedSettings.overlayCap4KEnabled)
+        guard let renderer = Renderer(
+            device: device,
+            colorPixelFormat: .bgra8Unorm,
+            boundsSize: frame.size,
+            backingScale: geometry.effectiveScale
+        ) else { return nil }
+        view.onGeometryChange = { [weak renderer] size, effectiveScale in
+            renderer?.updateGeometry(boundsSize: size, backingScale: effectiveScale)
         }
-        view.framebufferOnly = true
-        view.colorPixelFormat = .bgra8Unorm
-        view.preferredFramesPerSecond = 60
-        // Manual render loop: pause the MTKView's internal display link and
-        // drive draw() ourselves (see startRenderTimer). The MTKView link
-        // stalls randomly after Space/fullscreen transitions; a self-driven
-        // loop keeps rendering deterministic.
-        view.isPaused = true
-        view.enableSetNeedsDisplay = false
-
-        guard let renderer = Renderer(view: view) else { return nil }
         renderer.applySettings(cachedSettings)
         panel.contentView = view
         return Overlay(window: panel, view: view, renderer: renderer, screenFrame: frame)
@@ -408,8 +582,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        idleHideTimer?.invalidate()
+        idleHideTimer = nil
+        gpuMonitor.stop()
         typingMonitor?.stop()
         mouseMonitor?.stop()
+    }
+
+    private var primaryScreenHeight: CGFloat? {
+        overlayScreenFrames.first(where: { $0.origin == .zero })?.height
+            ?? NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
+            ?? NSScreen.main?.frame.height
+    }
+
+    private var overlayWindowNumbers: Set<UInt32> {
+        var result: Set<UInt32> = []
+        result.reserveCapacity(overlays.count)
+        for overlay in overlays {
+            let num = overlay.window.windowNumber
+            if num > 0 {
+                result.insert(UInt32(num))
+            }
+        }
+        return result
     }
 
     /// Feed a click (global point) to the overlay that owns that display.
@@ -460,19 +655,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// which otherwise makes the overlay disappear.
     private func reapplyTransparency() {
         for overlay in overlays {
-            overlay.view.wantsLayer = true
-            overlay.view.layer?.isOpaque = false
-            overlay.view.layer?.backgroundColor = NSColor.clear.cgColor
+            overlay.view.reapplyTransparency()
+        }
+    }
+
+    private var shouldHideOverlays: Bool {
+        screenshotUIMonitor.isActive
+            || fullscreenHidden
+            || !effectsAllowed
+            || loadPaused
+            || windowDragPaused
+            || idleHidden
+    }
+
+    private func cancelIdleHideTimer() {
+        idleHideTimer?.invalidate()
+        idleHideTimer = nil
+    }
+
+    private func scheduleIdleHideIfNeeded() {
+        guard statusLabel == nil, !shouldHideOverlays, renderDisplayLink == nil, idleHideTimer == nil else {
+            return
+        }
+        let timer = Timer(timeInterval: Self.idleHideDelay, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.idleHideTimer = nil
+            guard !self.shouldHideOverlays,
+                  self.renderDisplayLink == nil,
+                  !self.overlays.contains(where: { $0.renderer.particleSystem.hasVisibleContent() }) else {
+                return
+            }
+            self.idleHidden = true
+            self.syncOverlayVisibility()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        idleHideTimer = timer
+    }
+
+    private func wakeOverlaysForEffect() {
+        cancelIdleHideTimer()
+        if idleHidden {
+            idleHidden = false
+            syncOverlayVisibility()
         }
     }
 
     private func syncOverlayVisibility() {
         guard !overlays.isEmpty else { return }
-        if screenshotUIMonitor.isActive || fullscreenHidden {
-            stopRenderTimer()
-            typingMonitor?.stop()
+        if shouldHideOverlays {
+            cancelIdleHideTimer()
+            stopRenderTimer(scheduleIdleHide: false)
+            syncMotionWakeMonitor()
+            syncTypingMonitor()
             lastSampledMouseLocation = nil
-            screenDirty = true
+            screenDirty = false
             let captureActive = screenshotUIMonitor.isActive
             for overlay in overlays {
                 if captureActive {
@@ -482,28 +718,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 overlay.window.alphaValue = 0
                 overlay.window.orderOut(nil)
-                if captureActive {
-                    overlay.window.setIsVisible(false)
-                }
+                overlay.window.setIsVisible(false)
+                overlay.renderer.particleSystem.resetHoldState()
                 overlay.renderer.particleSystem.clear()
             }
+            overlaysOrderedOut = true
             return
         }
 
-        for overlay in overlays {
-            overlay.window.setIsVisible(true)
-            overlay.window.level = Self.overlayWindowLevel
-            overlay.window.alphaValue = 1
+        cancelIdleHideTimer()
+        let needsShow = overlaysOrderedOut || overlays.contains {
+            !$0.window.isVisible || $0.window.alphaValue < 0.99 || $0.window.level != Self.overlayWindowLevel
         }
-        updateOverlayGeometry()
-        lastSampledMouseLocation = NSEvent.mouseLocation
-        startRenderTimer()
+        if needsShow {
+            for overlay in overlays {
+                overlay.window.setIsVisible(true)
+                overlay.window.level = Self.overlayWindowLevel
+                overlay.window.alphaValue = 1
+            }
+            updateOverlayGeometry()
+            for overlay in overlays {
+                overlay.window.orderFrontRegardless()
+            }
+            reapplyTransparency()
+            overlaysOrderedOut = false
+        }
         syncMotionWakeMonitor()
         syncTypingMonitor()
-        for overlay in overlays {
-            overlay.window.orderFrontRegardless()
-        }
-        reapplyTransparency()
+        scheduleIdleHideIfNeeded()
     }
 
     private func rebuildOverlays(device: MTLDevice) {
@@ -519,8 +761,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             label.frame.origin.y = primaryOverlay.screenFrame.height - 50
             primaryOverlay.view.addSubview(label)
         }
-        if !fullscreenHidden && !screenshotUIMonitor.isActive {
+        if !shouldHideOverlays {
             overlays.forEach { $0.window.orderFrontRegardless() }
+            overlaysOrderedOut = false
+        } else {
+            overlays.forEach {
+                $0.window.alphaValue = 0
+                $0.window.orderOut(nil)
+                $0.window.setIsVisible(false)
+            }
+            overlaysOrderedOut = true
         }
     }
 
@@ -531,7 +781,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let frames = screens.map(\.frame)
 
         if frames.count != overlays.count,
-           let device = overlays.first?.view.device ?? MTLCreateSystemDefaultDevice() {
+           let device = overlays.first?.view.metalLayer.device ?? MTLCreateSystemDefaultDevice() {
             rebuildOverlays(device: device)
             return
         }
@@ -562,7 +812,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// timestamp.
     private func checkStall() {
         guard !overlays.isEmpty else { return }
-        if fullscreenHidden || screenshotUIMonitor.isActive { return }
+        if shouldHideOverlays { return }
         guard renderDisplayLink != nil else { return }
         let now = CACurrentMediaTime()
         guard now - lastRenderTickTime > Self.stallThreshold else { return }
@@ -573,7 +823,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         overlays.forEach {
             if $0.renderer.particleSystem.hasVisibleContent(),
                !$0.renderer.isFrameInFlight {
-                $0.view.draw()
+                $0.renderer.particleSystem.update(now: now)
+                let snapshot = Renderer.RenderSnapshot.capture(
+                    from: $0.renderer.particleSystem,
+                    now: now,
+                    skipBloom: lastLoadDecision.skipBloom
+                )
+                $0.renderer.submitFrame(snapshot: snapshot, to: $0.view.metalLayer)
             }
         }
         overlays.forEach { $0.window.orderFrontRegardless() }
@@ -596,7 +852,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// ParticleSystem.pendingClicks from replaying every queued burst when the
     /// overlay returns.
     private var acceptsEffectInput: Bool {
-        effectsAllowed && !screenshotUIMonitor.isActive && !fullscreenHidden
+        effectsAllowed
+            && !screenshotUIMonitor.isActive
+            && !fullscreenHidden
+            && !loadPaused
+            && !windowDragPaused
     }
 
     /// Apply the current settings and refresh the render loop. Called on any
@@ -604,15 +864,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func applyCurrentSettings() {
         cachedSettings = store.model
         listedAppBlocked = DisabledAppMatcher.isAnyRunning(listed: cachedSettings.disabledApps)
+        overlays.forEach { _ = $0.view.updateDrawableSize(cap4K: cachedSettings.overlayCap4KEnabled) }
+        if !cachedSettings.highLoadProtectionEnabled {
+            loadProtection.reset()
+            lastLoadDecision = .normal
+            loadPaused = false
+        }
+        if !effectsAllowed || !cachedSettings.highLoadProtectionEnabled || !cachedSettings.highLoadHideOnWindowDrag {
+            windowDragDetector.endDrag()
+            windowDragPaused = false
+        }
         applySettingsToRenderers()
         updateFullscreenState()
+        syncGPUMonitor()
         syncRenderTimer()
         if !effectsAllowed {
             lastSampledMouseLocation = nil
             overlays.forEach { $0.renderer.particleSystem.clear() }
         }
-        syncMotionWakeMonitor()
-        syncTypingMonitor()
+        syncOverlayVisibility()
     }
 
     private func refreshListedAppBlock() {
@@ -650,6 +920,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if monitor.onKeystroke == nil {
                 monitor.onKeystroke = { [weak self] anchor, text in
                     guard let self, self.acceptsEffectInput, self.cachedSettings.typingEffectEnabled else { return }
+                    self.wakeOverlaysForEffect()
                     self.startRenderTimer()
                     self.addKeystroke(at: anchor, text: text)
                 }
@@ -668,12 +939,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func startRenderTimer() {
-        // The built-in screenshot tool is on screen: keep the overlays out
-        // until it closes, even if a mouse event or Space change tries to wake
-        // the render loop. A hidden fullscreen overlay must not render either.
-        guard !screenshotUIMonitor.isActive, !fullscreenHidden else { return }
+        // Never start rendering while overlays are intentionally hidden/paused.
+        guard !screenshotUIMonitor.isActive,
+              !fullscreenHidden,
+              effectsAllowed,
+              !loadPaused,
+              !windowDragPaused,
+              !idleHidden else { return }
+        cancelIdleHideTimer()
         guard renderDisplayLink == nil, let overlayView = overlays.first?.view else { return }
-        overlays.forEach { $0.view.isPaused = true }
         drawStalenessEMA = 0
         lastOverlayDrawTime = 0
         let link = overlayView.displayLink(target: self, selector: #selector(renderTick))
@@ -683,15 +957,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mouseMonitor?.setMotionWakeMode(.off)
     }
 
-    private func stopRenderTimer() {
+    private func stopRenderTimer(scheduleIdleHide: Bool = true) {
         let locBefore = NSEvent.mouseLocation
         renderDisplayLink?.invalidate()
         renderDisplayLink = nil
         syncMotionWakeMonitor()
         // If the cursor moved in the tiny gap while detaching the display link
         // and installing the global wake monitor, immediately resume.
-        if acceptsEffectInput, desiredIdleMotionWakeMode() != .off, NSEvent.mouseLocation != locBefore {
+        if scheduleIdleHide,
+           acceptsEffectInput,
+           !idleHidden,
+           desiredIdleMotionWakeMode() != .off,
+           NSEvent.mouseLocation != locBefore {
             startRenderTimer()
+            return
+        }
+        if scheduleIdleHide {
+            scheduleIdleHideIfNeeded()
         }
     }
 
@@ -706,10 +988,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// events while the main thread is busy rendering.
     @objc private func renderTick() {
         guard !overlays.isEmpty else { return }
-        guard !screenshotUIMonitor.isActive, !fullscreenHidden else { return }
+        guard !shouldHideOverlays else { return }
         let now = CACurrentMediaTime()
         lastRenderTickTime = now
         hudCounters.ticks += 1
+
+        if (NSEvent.pressedMouseButtons & 1) == 0 {
+            windowDragDetector.endDrag()
+        }
+
+        let policy = LoadProtectionPolicy.from(cachedSettings)
+        for overlay in overlays {
+            let metrics = overlay.renderer.latestFrameMetrics()
+            let oid = ObjectIdentifier(overlay.renderer)
+            if metrics.sequence != lastSeenMetricsSeq[oid] {
+                lastSeenMetricsSeq[oid] = metrics.sequence
+                lastOverlayDrawTime = metrics.lastCompletedAt
+                if policy.enabled {
+                    loadProtection.recordFrameCompletion(
+                        turnaroundMs: metrics.lastTurnaroundMs,
+                        at: metrics.lastCompletedAt > 0 ? metrics.lastCompletedAt : now,
+                        policy: policy
+                    )
+                }
+            }
+        }
 
         if effectsAllowed, lastOverlayDrawTime > 0 {
             let staleness = now - lastOverlayDrawTime
@@ -722,9 +1025,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             drawStalenessEMA = 0
         }
 
-        let drawNow = drawPacer.shouldDraw(at: now, budget: currentRenderInterval)
-        let (wantTrail, wantMoveShards, holdEmitting) = samplePointerInput(now: now)
+        _ = drawPacer.shouldDraw(at: now, budget: currentRenderInterval)
+        let (lpAllows, decision) = loadProtection.shouldSubmitDraw(
+            at: now,
+            budget: currentRenderInterval,
+            pacerDegraded: drawPacer.degraded,
+            policy: policy
+        )
+        lastLoadDecision = decision
 
+        if decision.pauseRendering {
+            hudCounters.pacerSkips += 1
+            if !loadPaused {
+                loadPaused = true
+                syncOverlayVisibility()
+            }
+            return
+        } else if loadPaused {
+            loadPaused = false
+            syncOverlayVisibility()
+        }
+
+        let (wantTrail, wantMoveShards, holdEmitting) = samplePointerInput(
+            now: now,
+            reduceParticles: decision.reduceParticles
+        )
+
+        let drawNow = (policy.enabled && policy.throttleFPS) ? lpAllows : true
         var drewContent = false
         if drawNow {
             for overlay in overlays {
@@ -742,10 +1069,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     hudCounters.inFlightSkips += 1
                     continue
                 }
-                overlay.view.draw()
-                lastOverlayDrawTime = now
-                hudCounters.draws += 1
-                drewContent = true
+                ps.update(now: now)
+                let snapshot = Renderer.RenderSnapshot.capture(
+                    from: ps,
+                    now: now,
+                    skipBloom: decision.skipBloom
+                )
+                if overlay.renderer.submitFrame(snapshot: snapshot, to: overlay.view.metalLayer) {
+                    hudCounters.draws += 1
+                    drewContent = true
+                }
             }
         } else {
             hudCounters.pacerSkips += 1
@@ -753,25 +1086,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if drewContent {
             screenDirty = true
-        } else if screenDirty {
+        } else if screenDirty && !overlays.contains(where: { $0.renderer.particleSystem.hasVisibleContent() }) {
             var clearedAll = true
             for overlay in overlays {
                 if overlay.renderer.isFrameInFlight {
                     clearedAll = false
                     continue
                 }
-                overlay.view.draw()
-                hudCounters.draws += 1
+                if overlay.renderer.submitFrame(snapshot: .empty(now: now), to: overlay.view.metalLayer) {
+                    hudCounters.draws += 1
+                } else {
+                    clearedAll = false
+                }
             }
             if clearedAll { screenDirty = false }
         }
 
-        let underPressure = drawPacer.degraded || drawStalenessEMA > 0.1
-        let targetBloomRes: CGFloat = underPressure ? 0.25 : 0.5
-        for overlay in overlays where overlay.renderer.bloomResolutionScale != targetBloomRes {
-            overlay.renderer.bloomResolutionScale = targetBloomRes
-            overlay.renderer.refreshBloomResolution()
-        }
         let cursorMovedSinceSample = (wantTrail || wantMoveShards)
             && NSEvent.mouseLocation != lastSampledMouseLocation
         if !holdEmitting,
@@ -782,17 +1112,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func samplePointerInput(now: Double) -> (wantTrail: Bool, wantMoveShards: Bool, holdEmitting: Bool) {
+    private func samplePointerInput(now: Double, reduceParticles: Bool) -> (wantTrail: Bool, wantMoveShards: Bool, holdEmitting: Bool) {
         guard acceptsEffectInput else {
             lastSampledMouseLocation = nil
             overlays.forEach { $0.renderer.particleSystem.resetHoldState() }
             return (false, false, false)
         }
         let heldButton = heldClickButton()
-        let holdActive = cachedSettings.holdParticlesEnabled && cachedSettings.holdParticlesRate > 0
+        let holdActive = cachedSettings.holdParticlesEnabled && cachedSettings.holdParticlesRate > 0 && !reduceParticles
         let dragging = (NSEvent.pressedMouseButtons & 0b111) != 0
+        if (NSEvent.pressedMouseButtons & 1) != 0,
+           cachedSettings.highLoadProtectionEnabled,
+           cachedSettings.highLoadHideOnWindowDrag {
+            windowDragDetector.pointerMoved(
+                to: NSEvent.mouseLocation,
+                overlayWindowNumbers: overlayWindowNumbers
+            )
+        }
         let wantTrail = cachedSettings.trailAlwaysVisible || dragging
-        let wantMoveShards = !cachedSettings.shardsOnlyWhenHolding || dragging
+        let wantMoveShards = (!cachedSettings.shardsOnlyWhenHolding || dragging) && !reduceParticles
 
         if wantTrail || wantMoveShards {
             let point = NSEvent.mouseLocation
@@ -930,17 +1268,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if lastOverlayDrawTime > 0 {
             drawAgeText = String(format: "%.0f", (now - lastOverlayDrawTime) * 1000)
         }
-        let primaryRenderer = overlays.first?.renderer
+        let primaryOverlay = overlays.first
+        let primaryRenderer = primaryOverlay?.renderer
+        let drawableSize = primaryOverlay?.view.metalLayer.drawableSize ?? .zero
+        let metrics = primaryRenderer?.latestFrameMetrics() ?? Renderer.FrameMetrics()
         let bloomState = primaryRenderer.map { $0.bloomEnabled ? "ON" : "OFF" } ?? "?"
         label.stringValue = String(
-            format: "tick=%d/s draw=%d/s skip(pacer=%d inflight=%d empty=%d) deg=%d bloomRes=%.2f drawAge=%@ms | bloom=%@ trail=%d",
+            format: "tick=%d/s draw=%d/s skip(pacer=%d inflight=%d empty=%d) lp=%d gpu=%.1fms(dw=%.1f) gutil=%d%% drag=%d vis=%d res=%dx%d drawAge=%@ms | bloom=%@ trail=%d",
             rate(current.ticks, prev.ticks),
             rate(current.draws, prev.draws),
             rate(current.pacerSkips, prev.pacerSkips),
             rate(current.inFlightSkips, prev.inFlightSkips),
             rate(current.emptySkips, prev.emptySkips),
-            drawPacer.degraded ? 1 : 0,
-            primaryRenderer?.bloomResolutionScale ?? 0.5,
+            lastLoadDecision.level,
+            metrics.lastTurnaroundMs,
+            metrics.lastDrawableWaitMs,
+            gpuMonitor.latestUtilizationPercent,
+            windowDragPaused ? 1 : 0,
+            overlaysOrderedOut ? 0 : 1,
+            Int(drawableSize.width),
+            Int(drawableSize.height),
             drawAgeText,
             bloomState,
             primaryRenderer?.particleSystem.trail.count ?? 0

@@ -491,11 +491,13 @@ func testVersionCompare() {
 }
 
 func testAppInfoVersion() {
-    expect(AppInfo.fallbackVersion == "3.0.2", "fallbackVersion is the current fork release")
-    expect(UpdateManager.normalizeVersion(AppInfo.fallbackVersion) == [3, 0, 2], "fallbackVersion is three-part")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "3.0.1") == 1, "3.0.2 is after 3.0.1")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "2.5.0") == 1, "3.0.2 is after 2.5.0")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "1.0.0") == 1, "3.0.2 is after upstream 1.0.0")
+    expect(AppInfo.fallbackVersion == "3.1.1", "fallbackVersion is the current fork release")
+    expect(UpdateManager.normalizeVersion(AppInfo.fallbackVersion) == [3, 1, 1], "fallbackVersion is three-part")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "3.1.0") == 1, "3.1.1 is after 3.1.0")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "3.0.2") == 1, "3.1.1 is after 3.0.2")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "3.0.1") == 1, "3.1.1 is after 3.0.1")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "2.5.0") == 1, "3.1.1 is after 2.5.0")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "1.0.0") == 1, "3.1.1 is after upstream 1.0.0")
     expect(AppInfo.repoURL.absoluteString.contains("KafuuKion/ba-click-ex"), "repo URL is this fork")
     expect(AppInfo.releasesURL.absoluteString.contains("KafuuKion/ba-click-ex"), "releases URL is this fork")
     expect(AppInfo.latestReleaseAPI.absoluteString.contains("KafuuKion/ba-click-ex"), "latest-release API is this fork")
@@ -3198,6 +3200,267 @@ func testRingControlsCountJitterAutoFontAndBackoff() {
     }
 }
 
+// MARK: - Render decoupling, 4K cap, ROI bloom, and composable load protection
+
+func testRenderDecouplingAndLoadProtection() {
+    // 1) 4K overlay resolution cap vs native uncapped rendering
+    let r1080 = Renderer.resolvedDrawableSize(boundsSize: CGSize(width: 1920, height: 1080), backingScale: 2.0, cap4K: true)
+    expect(r1080 == CGSize(width: 3840, height: 2160), "4K@2x native (3840x2160) fits 4K pixel budget without downscale")
+
+    let rMBP16 = Renderer.resolvedDrawableSize(boundsSize: CGSize(width: 1728, height: 1117), backingScale: 2.0, cap4K: true)
+    expect(rMBP16 == CGSize(width: 3456, height: 2234), "MBP 16\" (3456x2234) stays under 4K pixel budget")
+
+    let r4K1x = Renderer.resolvedDrawableSize(boundsSize: CGSize(width: 3840, height: 2160), backingScale: 1.0, cap4K: true)
+    expect(r4K1x == CGSize(width: 3840, height: 2160), "4K@1x stays 3840x2160")
+
+    let r5KCapped = Renderer.resolvedDrawableSize(boundsSize: CGSize(width: 2560, height: 1440), backingScale: 2.0, cap4K: true)
+    expect(r5KCapped == CGSize(width: 3840, height: 2160), "5K (5120x2880) caps proportionally to 3840x2160")
+
+    let r6KCapped = Renderer.resolvedDrawableSize(boundsSize: CGSize(width: 3008, height: 1692), backingScale: 2.0, cap4K: true)
+    expect(r6KCapped.width * r6KCapped.height <= Renderer.max4KPixelBudget + 8192, "6K caps near 4K pixel budget")
+
+    let r8KCapped = Renderer.resolvedDrawableSize(boundsSize: CGSize(width: 3840, height: 2160), backingScale: 2.0, cap4K: true)
+    expect(r8KCapped == CGSize(width: 3840, height: 2160), "8K (7680x4320) caps proportionally to 3840x2160")
+
+    let rPortrait8K = Renderer.resolvedDrawableSize(boundsSize: CGSize(width: 2160, height: 3840), backingScale: 2.0, cap4K: true)
+    expect(rPortrait8K == CGSize(width: 2160, height: 3840), "portrait 8K caps proportionally to 2160x3840")
+
+    let r8KUncapped = Renderer.resolvedDrawableSize(boundsSize: CGSize(width: 3840, height: 2160), backingScale: 2.0, cap4K: false)
+    expect(r8KUncapped == CGSize(width: 7680, height: 4320), "cap4K=false preserves full native 7680x4320")
+
+    // 2) Bloom ROI geometry & Y-flip
+    let levelSizes = [(width: 1920, height: 1080), (width: 960, height: 540), (width: 480, height: 270)]
+    let topROIs = Renderer.computeBloomROIs(
+        minPt: SIMD2(100, 2000),
+        maxPt: SIMD2(300, 2160),
+        viewportSize: SIMD2(3840, 2160),
+        levelSizes: levelSizes
+    )
+    expect(topROIs.count == 3, "computeBloomROIs returns one ROI per mip level")
+    expect(topROIs[0].minY == 0 && topROIs[0].maxY < 600, "top-of-screen viewport Y maps to minY=0 in top-down Metal texture")
+    expect(topROIs[0].width < levelSizes[0].width && topROIs[0].height < levelSizes[0].height, "small emitter produces tight ROI smaller than full screen")
+    let bottomROIs = Renderer.computeBloomROIs(
+        minPt: SIMD2(100, 0),
+        maxPt: SIMD2(300, 120),
+        viewportSize: SIMD2(3840, 2160),
+        levelSizes: levelSizes
+    )
+    expect(bottomROIs[0].maxY == levelSizes[0].height && bottomROIs[0].minY > 500, "bottom-of-screen viewport Y maps to maxY=texHeight")
+    let uv = topROIs[0].validUV
+    expect(uv.x >= 0 && uv.z <= 1 && uv.y == 0 && uv.w < 1, "validUV strictly stays within written ROI texels")
+    let clampedROI = Renderer.computeBloomROIs(
+        minPt: SIMD2(0, 0),
+        maxPt: SIMD2(3840, 2160),
+        viewportSize: SIMD2(3840, 2160),
+        levelSizes: levelSizes
+    )
+    expect(clampedROI[0].minX == 0 && clampedROI[0].maxX == 1920 && clampedROI[0].minY == 0 && clampedROI[0].maxY == 1080, "full-screen ROI clamps cleanly")
+
+    // 3) Composable LoadProtectionController escalation, policy toggles, pause backoff, and recovery
+    var lp = LoadProtectionController()
+    var offPolicy = LoadProtectionPolicy()
+    offPolicy.enabled = false
+    for i in 0..<10 {
+        lp.recordFrameCompletion(turnaroundMs: 250, at: 10.0 + Double(i) * 0.05, policy: offPolicy)
+    }
+    let offDecision = lp.decision(at: 10.6, pacerDegraded: true, policy: offPolicy)
+    expect(offDecision == .normal, "disabled high-load protection never degrades even at 250ms")
+
+    // Escalation with all defaults on (threshold = 20ms)
+    lp.reset()
+    let defaultPolicy = LoadProtectionPolicy()
+    var t = 100.0
+    for _ in 0..<6 {
+        t += 0.03
+        lp.recordFrameCompletion(turnaroundMs: 24, at: t, policy: defaultPolicy)
+    }
+    let mild = lp.decision(at: t, pacerDegraded: false, policy: defaultPolicy)
+    expect(mild.level == 1 && mild.skipBloom && mild.drawIntervalMultiplier == 2 && !mild.reduceParticles && !mild.pauseRendering, "24ms sustained reaches mild level 1")
+
+    for _ in 0..<8 {
+        t += 0.05
+        lp.recordFrameCompletion(turnaroundMs: 36, at: t, policy: defaultPolicy)
+    }
+    let moderate = lp.decision(at: t, pacerDegraded: false, policy: defaultPolicy)
+    expect(moderate.level == 2 && moderate.skipBloom && moderate.drawIntervalMultiplier >= 2 && !moderate.pauseRendering, "36ms sustained reaches moderate level 2")
+
+    // Uncheck throttleFPS and pauseOverlay, check reduceParticles -> composable matrix
+    var customPolicy = defaultPolicy
+    customPolicy.throttleFPS = false
+    customPolicy.pauseOverlay = false
+    customPolicy.reduceParticles = true
+    let composed = lp.decision(at: t, pacerDegraded: false, policy: customPolicy)
+    expect(composed.skipBloom && composed.reduceParticles && composed.drawIntervalMultiplier == 1 && !composed.pauseRendering, "checkboxes compose independently at level 2")
+
+    // Severe spike triggers pause with backoff
+    t += 0.05
+    lp.recordFrameCompletion(turnaroundMs: 120, at: t, policy: defaultPolicy)
+    let paused = lp.decision(at: t + 0.1, pacerDegraded: false, policy: defaultPolicy)
+    expect(paused.pauseRendering && paused.level == 3, "severe GPU spike triggers temporary overlay pause")
+    let unpausedProbe = lp.decision(at: t + LoadProtectionController.initialPauseDuration + 0.05, pacerDegraded: false, policy: defaultPolicy)
+    expect(!unpausedProbe.pauseRendering, "overlay auto-probes again after pause window expires")
+
+    // Recovery after healthy frames (< threshold * 0.65 = 13ms)
+    var rt = t + 0.7
+    for _ in 0..<25 {
+        rt += 0.016
+        lp.recordFrameCompletion(turnaroundMs: 2.0, at: rt, policy: defaultPolicy)
+    }
+    let recovered = lp.decision(at: rt, pacerDegraded: false, policy: defaultPolicy)
+    expect(recovered == .normal, "healthy 2ms frames recover back to level 0")
+
+    // Idle reset gap clears stale pressure
+    lp.recordFrameCompletion(turnaroundMs: 35, at: rt + 2.0, policy: defaultPolicy)
+    expect(lp.level <= 2, "idle reset gap starts fresh EMA")
+    let staleIdleDecision = lp.decision(at: rt + 4.0, pacerDegraded: false, policy: defaultPolicy)
+    expect(staleIdleDecision.level == 0 && !staleIdleDecision.skipBloom, "stale pressure clears after idle gap")
+
+    // Draw throttling cadence
+    var throttledLP = LoadProtectionController()
+    for i in 0..<6 {
+        throttledLP.recordFrameCompletion(turnaroundMs: 24, at: 200.0 + Double(i) * 0.02, policy: defaultPolicy)
+    }
+    let budget = 1.0 / 60.0
+    let s1 = throttledLP.shouldSubmitDraw(at: 201.0, budget: budget, pacerDegraded: false, policy: defaultPolicy)
+    let s2 = throttledLP.shouldSubmitDraw(at: 201.0 + budget, budget: budget, pacerDegraded: false, policy: defaultPolicy)
+    let s3 = throttledLP.shouldSubmitDraw(at: 201.0 + budget * 2.0, budget: budget, pacerDegraded: false, policy: defaultPolicy)
+    expect(s1.shouldDraw && !s2.shouldDraw && s3.shouldDraw, "drawIntervalMultiplier=2 halves submit rate")
+
+    // 4) FXSettings persistence & threshold clamping for new fields
+    let defaults = FXSettings()
+    expect(defaults.overlayCap4KEnabled == true, "overlayCap4KEnabled defaults to true")
+    expect(defaults.highLoadProtectionEnabled == true, "highLoadProtectionEnabled defaults to true")
+    expect(approx(defaults.highLoadThresholdMs, 20.0), "highLoadThresholdMs defaults to 20ms")
+    expect(defaults.highLoadDisableBloom == true, "highLoadDisableBloom defaults to true")
+    expect(defaults.highLoadThrottleFPS == true, "highLoadThrottleFPS defaults to true")
+    expect(defaults.highLoadReduceParticles == false, "highLoadReduceParticles defaults to false")
+    expect(defaults.highLoadPauseOverlay == true, "highLoadPauseOverlay defaults to true")
+    expect(defaults.highLoadHideOnWindowDrag == true, "highLoadHideOnWindowDrag defaults to true")
+
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("baclick-lp-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    let fileURL = tmp.appendingPathComponent("settings.json")
+    var customSettings = FXSettings()
+    customSettings.overlayCap4KEnabled = false
+    customSettings.highLoadProtectionEnabled = true
+    customSettings.highLoadThresholdMs = 999
+    customSettings.highLoadDisableBloom = false
+    customSettings.highLoadReduceParticles = true
+    customSettings.highLoadThrottleFPS = false
+    customSettings.highLoadPauseOverlay = false
+    customSettings.highLoadHideOnWindowDrag = false
+    try? FXSettings.write(customSettings, to: fileURL)
+    if let data = try? Data(contentsOf: fileURL),
+       let decoded = try? JSONDecoder().decode(FXSettings.self, from: data) {
+        expect(decoded.overlayCap4KEnabled == false, "round-trip overlayCap4KEnabled=false")
+        expect(approx(decoded.highLoadThresholdMs, FXSettings.highLoadThresholdMaxMs), "clamps highLoadThresholdMs to max 60")
+        expect(decoded.highLoadDisableBloom == false && decoded.highLoadReduceParticles == true, "round-trip composable toggles")
+        expect(decoded.highLoadThrottleFPS == false && decoded.highLoadPauseOverlay == false, "round-trip throttle/pause toggles")
+        expect(decoded.highLoadHideOnWindowDrag == false, "round-trip highLoadHideOnWindowDrag=false")
+    } else {
+        expect(false, "new high-load settings JSON round-trip succeeded")
+    }
+
+    // 5) SystemGPUMonitor parser + system GPU hysteresis
+    expect(SystemGPUMonitor.parseUtilizationPercent(from: ["Device Utilization %": 62, "Renderer Utilization %": 89]) == 89, "SystemGPUMonitor takes max of device/renderer utilization")
+    expect(SystemGPUMonitor.parseUtilizationPercent(from: ["Device Utilization %": 135]) == 100, "SystemGPUMonitor clamps above 100")
+    expect(SystemGPUMonitor.parseUtilizationPercent(from: [:]) == nil, "SystemGPUMonitor returns nil when keys absent")
+
+    var gpuLP = LoadProtectionController()
+    gpuLP.recordSystemGPUUtilization(90, at: 10.0, policy: offPolicy)
+    expect(gpuLP.decision(at: 10.0, pacerDegraded: false, policy: offPolicy) == .normal, "disabled policy ignores system GPU utilization")
+
+    gpuLP.reset()
+    var gt = 50.0
+    for _ in 0..<8 {
+        gt += 0.25
+        gpuLP.recordSystemGPUUtilization(78, at: gt, policy: defaultPolicy)
+    }
+    let gpuMod = gpuLP.decision(at: gt, pacerDegraded: false, policy: defaultPolicy)
+    expect(gpuMod.level >= 2 && gpuMod.skipBloom && !gpuMod.pauseRendering, "78% sustained GPU reaches level 2 without pausing")
+
+    for _ in 0..<6 {
+        gt += 0.25
+        gpuLP.recordSystemGPUUtilization(92, at: gt, policy: defaultPolicy)
+    }
+    let gpuSev = gpuLP.decision(at: gt, pacerDegraded: false, policy: defaultPolicy)
+    expect(gpuSev.level == 3 && gpuSev.pauseRendering, "92% sustained GPU reaches level 3 and pauses overlay")
+
+    for _ in 0..<10 {
+        gt += 0.25
+        gpuLP.recordSystemGPUUtilization(25, at: gt, policy: defaultPolicy)
+    }
+    let gpuRec = gpuLP.decision(at: gt + 1.0, pacerDegraded: false, policy: defaultPolicy)
+    expect(gpuRec == .normal, "25% healthy GPU recovers back to level 0")
+
+    // 6) WindowDragDetector pure geometry predicates
+    let cgPt = WindowDragDetector.toCGPoint(NSPoint(x: 200, y: 900), primaryScreenHeight: 1080)
+    expect(approx(Float(cgPt.x), 200) && approx(Float(cgPt.y), 180), "toCGPoint flips Y relative to primaryScreenHeight")
+
+    let winBefore: [UInt32: CGRect] = [
+        10: CGRect(x: 100, y: 100, width: 600, height: 400),
+        20: CGRect(x: 900, y: 100, width: 400, height: 400),
+    ]
+    let winMoved: [UInt32: CGRect] = [
+        10: CGRect(x: 112, y: 100, width: 600, height: 400),
+        20: CGRect(x: 900, y: 100, width: 400, height: 400),
+    ]
+    let winResized: [UInt32: CGRect] = [
+        10: CGRect(x: 100, y: 100, width: 615, height: 400),
+        20: CGRect(x: 900, y: 100, width: 400, height: 400),
+    ]
+    let unrelatedMoved: [UInt32: CGRect] = [
+        10: CGRect(x: 100, y: 100, width: 600, height: 400),
+        20: CGRect(x: 950, y: 140, width: 400, height: 400),
+    ]
+    expect(
+        WindowDragDetector.hasWindowMovedOrResized(startPointCG: CGPoint(x: 250, y: 115), before: winBefore, after: winMoved),
+        "detects titlebar window move"
+    )
+    expect(
+        WindowDragDetector.hasWindowMovedOrResized(startPointCG: CGPoint(x: 704, y: 250), before: winBefore, after: winResized),
+        "detects window resize near edge within edgeMargin"
+    )
+    expect(
+        !WindowDragDetector.hasWindowMovedOrResized(startPointCG: CGPoint(x: 250, y: 250), before: winBefore, after: winBefore),
+        "does not trigger during text selection / slider drag inside stationary window"
+    )
+    expect(
+        !WindowDragDetector.hasWindowMovedOrResized(startPointCG: CGPoint(x: 250, y: 250), before: winBefore, after: unrelatedMoved),
+        "ignores unrelated background window movement"
+    )
+
+    // 7) Headless Metal ROI bloom + skipBloom smoke test
+    if let device = MTLCreateSystemDefaultDevice(),
+       let renderer = Renderer(device: device, colorPixelFormat: .bgra8Unorm, boundsSize: CGSize(width: 256, height: 256), backingScale: 1.0) {
+        let texDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 256, height: 256, mipmapped: false)
+        texDesc.usage = [.renderTarget, .shaderRead]
+        texDesc.storageMode = .shared
+        if let targetTex = device.makeTexture(descriptor: texDesc) {
+            func maxAlpha() -> UInt8 {
+                var bytes = [UInt8](repeating: 0, count: 256 * 256 * 4)
+                targetTex.getBytes(&bytes, bytesPerRow: 256 * 4, from: MTLRegionMake2D(0, 0, 256, 256), mipmapLevel: 0)
+                var m: UInt8 = 0
+                for i in stride(from: 3, to: bytes.count, by: 4) {
+                    if bytes[i] > m { m = bytes[i] }
+                }
+                return m
+            }
+            var s = FXSettings()
+            s.trailAlwaysVisible = false
+            renderer.applySettings(s)
+            renderer.particleSystem.addClick(at: SIMD2(40, 220))
+            renderer.renderOffscreen(to: targetTex, now: 10.0, skipBloom: false)
+            renderer.renderOffscreen(to: targetTex, now: 10.05, skipBloom: false)
+            expect(maxAlpha() > 10, "ROI-bounded compute bloom renders visible output")
+
+            renderer.renderOffscreen(to: targetTex, now: 10.08, skipBloom: true)
+            expect(maxAlpha() > 10, "skipBloom=true still renders visible core particles")
+        }
+    }
+}
+
 testBAEval()
 testParticleSystem()
 testThemeSampler()
@@ -3224,6 +3487,7 @@ testSettingsStorage()
 testClickButtonColorAndHoldFeatures()
 testClickShardSpreadAndLifetime()
 testPerformanceRefactorPipelinesAndMonitors()
+testRenderDecouplingAndLoadProtection()
 testSlowTrailGeneration()
 testGlobalColorOffset()
 testColorPresets()

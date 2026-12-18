@@ -12,6 +12,8 @@ final class MouseMonitor {
     }
 
     var onMouseDown: ((NSPoint) -> Void)?
+    /// Left button released (used to end window-drag yield cleanly).
+    var onLeftMouseUp: (() -> Void)?
     /// Right button click (button 2). Only fires when the panel toggle is on
     /// (the AppDelegate applies the toggle; the monitor just reports events).
     var onRightMouseDown: ((NSPoint) -> Void)?
@@ -29,13 +31,15 @@ final class MouseMonitor {
     func start(motionWakeMode: MotionWakeMode = .moveAndDrag) {
         if clickMonitor == nil {
             clickMonitor = NSEvent.addGlobalMonitorForEvents(
-                matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+                matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown]
             ) { [weak self] event in
                 guard let self else { return }
                 let point = NSEvent.mouseLocation
                 switch event.type {
                 case .leftMouseDown:
                     self.onMouseDown?(point)
+                case .leftMouseUp:
+                    self.onLeftMouseUp?()
                 case .rightMouseDown:
                     self.onRightMouseDown?(point)
                 case .otherMouseDown:

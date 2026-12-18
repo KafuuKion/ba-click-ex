@@ -165,6 +165,53 @@ struct SettingsPanelView: View {
             }
         }
 
+        Section(L10n.t("sectionPerformance")) {
+            switchRow(
+                L10n.t("overlayCap4K"),
+                isOn: store.binding(\.overlayCap4KEnabled),
+                help: L10n.t("overlayCap4KHelp")
+            )
+            switchRow(
+                L10n.t("highLoadProtection"),
+                isOn: store.binding(\.highLoadProtectionEnabled),
+                help: L10n.t("highLoadProtectionHelp")
+            )
+            if store.model.highLoadProtectionEnabled {
+                slider(
+                    L10n.t("highLoadThreshold"),
+                    value: store.binding(\.highLoadThresholdMs),
+                    range: FXSettings.highLoadThresholdMinMs...FXSettings.highLoadThresholdMaxMs,
+                    decimals: 0
+                )
+                .help(L10n.t("highLoadThresholdHelp"))
+                checkboxRow(
+                    L10n.t("highLoadDisableBloom"),
+                    isOn: store.binding(\.highLoadDisableBloom),
+                    help: L10n.t("highLoadDisableBloomHelp")
+                )
+                checkboxRow(
+                    L10n.t("highLoadThrottleFPS"),
+                    isOn: store.binding(\.highLoadThrottleFPS),
+                    help: L10n.t("highLoadThrottleFPSHelp")
+                )
+                checkboxRow(
+                    L10n.t("highLoadReduceParticles"),
+                    isOn: store.binding(\.highLoadReduceParticles),
+                    help: L10n.t("highLoadReduceParticlesHelp")
+                )
+                checkboxRow(
+                    L10n.t("highLoadPauseOverlay"),
+                    isOn: store.binding(\.highLoadPauseOverlay),
+                    help: L10n.t("highLoadPauseOverlayHelp")
+                )
+                checkboxRow(
+                    L10n.t("highLoadHideOnWindowDrag"),
+                    isOn: store.binding(\.highLoadHideOnWindowDrag),
+                    help: L10n.t("highLoadHideOnWindowDragHelp")
+                )
+            }
+        }
+
         Section {
             AppListDropEditor(
                 apps: store.model.disabledApps,
@@ -940,6 +987,20 @@ struct SettingsPanelView: View {
                 .toggleStyle(.switch)
                 .labelsHidden()
                 .controlSize(.mini)
+        }
+        if let help {
+            row.help(help)
+        } else {
+            row
+        }
+    }
+
+    @ViewBuilder
+    private func checkboxRow(_ title: String, isOn: Binding<Bool>, help: String? = nil) -> some View {
+        let row = HStack {
+            Toggle(title, isOn: isOn)
+                .toggleStyle(.checkbox)
+            Spacer()
         }
         if let help {
             row.help(help)

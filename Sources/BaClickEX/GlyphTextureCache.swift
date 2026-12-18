@@ -22,14 +22,21 @@ enum TypingFontPreset: String, CaseIterable {
     case rounded = "__rounded__"
     case serif = "__serif__"
 
+    private static let fontManagerLock = NSLock()
+
     static let availableFontFamilies: [String] = {
-        NSFontManager.shared.availableFontFamilies.sorted()
+        fontManagerLock.lock()
+        defer { fontManagerLock.unlock() }
+        return NSFontManager.shared.availableFontFamilies.sorted()
     }()
 
     static func resolveFont(name: String, style: TypingFontStyle, size: CGFloat) -> NSFont {
         let clampedSize = max(size, 6)
         let weight: NSFont.Weight = (style == .bold || style == .boldItalic) ? .bold : .regular
         let wantsItalic = (style == .italic || style == .boldItalic)
+
+        fontManagerLock.lock()
+        defer { fontManagerLock.unlock() }
 
         var base: NSFont?
         switch name {

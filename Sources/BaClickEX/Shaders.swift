@@ -76,6 +76,18 @@ enum ShaderSource {
         return float4(emission, alpha);
     }
 
+    inline float3 sampleZeroOutside(
+        texture2d<float, access::sample> tex,
+        sampler samp,
+        float2 uv,
+        float4 validUV
+    ) {
+        if (uv.x < validUV.x || uv.x > validUV.z || uv.y < validUV.y || uv.y > validUV.w) {
+            return float3(0.0);
+        }
+        return tex.sample(samp, uv).rgb;
+    }
+
     float3 downsample13Tap(
         texture2d<float, access::sample> src,
         sampler samp,
@@ -101,6 +113,32 @@ enum ShaderSource {
             + (a + c + g + i) * 0.03125;
     }
 
+    float3 downsample13TapBounded(
+        texture2d<float, access::sample> src,
+        sampler samp,
+        float2 uv,
+        float2 srcTexel,
+        float4 validUV
+    ) {
+        float3 a = sampleZeroOutside(src, samp, uv + srcTexel * float2(-2.0, -2.0), validUV);
+        float3 b = sampleZeroOutside(src, samp, uv + srcTexel * float2( 0.0, -2.0), validUV);
+        float3 c = sampleZeroOutside(src, samp, uv + srcTexel * float2( 2.0, -2.0), validUV);
+        float3 d = sampleZeroOutside(src, samp, uv + srcTexel * float2(-2.0,  0.0), validUV);
+        float3 e = sampleZeroOutside(src, samp, uv, validUV);
+        float3 f = sampleZeroOutside(src, samp, uv + srcTexel * float2( 2.0,  0.0), validUV);
+        float3 g = sampleZeroOutside(src, samp, uv + srcTexel * float2(-2.0,  2.0), validUV);
+        float3 h = sampleZeroOutside(src, samp, uv + srcTexel * float2( 0.0,  2.0), validUV);
+        float3 i = sampleZeroOutside(src, samp, uv + srcTexel * float2( 2.0,  2.0), validUV);
+        float3 j = sampleZeroOutside(src, samp, uv + srcTexel * float2(-1.0, -1.0), validUV);
+        float3 k = sampleZeroOutside(src, samp, uv + srcTexel * float2( 1.0, -1.0), validUV);
+        float3 l = sampleZeroOutside(src, samp, uv + srcTexel * float2(-1.0,  1.0), validUV);
+        float3 m = sampleZeroOutside(src, samp, uv + srcTexel * float2( 1.0,  1.0), validUV);
+        return e * 0.125
+            + (j + k + l + m) * 0.125
+            + (b + d + f + h) * 0.0625
+            + (a + c + g + i) * 0.03125;
+    }
+
     float3 tent9Tap(
         texture2d<float, access::sample> tex,
         sampler samp,
@@ -117,6 +155,25 @@ enum ShaderSource {
             tex.sample(samp, uv + float2(-o.x,  o.y)).rgb * 1.0 +
             tex.sample(samp, uv + float2( 0.0,  o.y)).rgb * 2.0 +
             tex.sample(samp, uv + float2( o.x,  o.y)).rgb * 1.0;
+    }
+
+    float3 tent9TapBounded(
+        texture2d<float, access::sample> tex,
+        sampler samp,
+        float2 uv,
+        float2 o,
+        float4 validUV
+    ) {
+        return
+            sampleZeroOutside(tex, samp, uv + float2(-o.x, -o.y), validUV) * 1.0 +
+            sampleZeroOutside(tex, samp, uv + float2( 0.0, -o.y), validUV) * 2.0 +
+            sampleZeroOutside(tex, samp, uv + float2( o.x, -o.y), validUV) * 1.0 +
+            sampleZeroOutside(tex, samp, uv + float2(-o.x,  0.0), validUV) * 2.0 +
+            sampleZeroOutside(tex, samp, uv, validUV)                      * 4.0 +
+            sampleZeroOutside(tex, samp, uv + float2( o.x,  0.0), validUV) * 2.0 +
+            sampleZeroOutside(tex, samp, uv + float2(-o.x,  o.y), validUV) * 1.0 +
+            sampleZeroOutside(tex, samp, uv + float2( 0.0,  o.y), validUV) * 2.0 +
+            sampleZeroOutside(tex, samp, uv + float2( o.x,  o.y), validUV) * 1.0;
     }
 
     vertex TexturedVertexOut textured_vertex(
@@ -302,19 +359,22 @@ enum ShaderSource {
         sampler samp [[sampler(0)]],
         constant float4 &texels [[buffer(0)]], // xy = srcTexel, zw = dstTexel
         constant float4 &threshold [[buffer(1)]],
+        constant uint2 &roiOrigin [[buffer(2)]],
+        constant uint2 &roiEnd [[buffer(3)]],
         uint2 gid [[thread_position_in_grid]]
     ) {
-        if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) {
+        uint2 p = gid + roiOrigin;
+        if (p.x >= roiEnd.x || p.y >= roiEnd.y || p.x >= dst.get_width() || p.y >= dst.get_height()) {
             return;
         }
-        float2 uv = (float2(gid) + 0.5) * texels.zw;
+        float2 uv = (float2(p) + 0.5) * texels.zw;
         float3 col = min(downsample13Tap(src, samp, uv, texels.xy), float3(64000.0));
 
         float brightness = max(max(col.r, col.g), col.b);
         float soft = clamp(brightness - threshold.y, 0.0, threshold.z);
         soft = soft * soft * threshold.w;
         float contribution = max(soft, brightness - threshold.x) / max(brightness, 0.0001);
-        dst.write(float4(col * contribution, 1.0), gid);
+        dst.write(float4(col * contribution, 1.0), p);
     }
 
     kernel void downsample_kernel(
@@ -322,13 +382,17 @@ enum ShaderSource {
         texture2d<float, access::write> dst [[texture(1)]],
         sampler samp [[sampler(0)]],
         constant float4 &texels [[buffer(0)]], // xy = srcTexel, zw = dstTexel
+        constant uint2 &roiOrigin [[buffer(1)]],
+        constant uint2 &roiEnd [[buffer(2)]],
+        constant float4 &srcValidUV [[buffer(3)]],
         uint2 gid [[thread_position_in_grid]]
     ) {
-        if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) {
+        uint2 p = gid + roiOrigin;
+        if (p.x >= roiEnd.x || p.y >= roiEnd.y || p.x >= dst.get_width() || p.y >= dst.get_height()) {
             return;
         }
-        float2 uv = (float2(gid) + 0.5) * texels.zw;
-        dst.write(float4(downsample13Tap(src, samp, uv, texels.xy), 1.0), gid);
+        float2 uv = (float2(p) + 0.5) * texels.zw;
+        dst.write(float4(downsample13TapBounded(src, samp, uv, texels.xy, srcValidUV), 1.0), p);
     }
 
     kernel void upsample_kernel(
@@ -338,15 +402,19 @@ enum ShaderSource {
         sampler samp [[sampler(0)]],
         constant float4 &texels [[buffer(0)]], // xy = coarseTexel, zw = dstTexel
         constant float &sampleScale [[buffer(1)]],
+        constant uint2 &roiOrigin [[buffer(2)]],
+        constant uint2 &roiEnd [[buffer(3)]],
+        constant float4 &coarseValidUV [[buffer(4)]],
         uint2 gid [[thread_position_in_grid]]
     ) {
-        if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) {
+        uint2 p = gid + roiOrigin;
+        if (p.x >= roiEnd.x || p.y >= roiEnd.y || p.x >= dst.get_width() || p.y >= dst.get_height()) {
             return;
         }
-        float2 uv = (float2(gid) + 0.5) * texels.zw;
+        float2 uv = (float2(p) + 0.5) * texels.zw;
         float2 o = texels.xy * sampleScale * 0.75;
-        float3 acc = tent9Tap(coarse, samp, uv, o);
-        dst.write(float4(acc * (1.0 / 16.0) + fine.read(gid).rgb, 1.0), gid);
+        float3 acc = tent9TapBounded(coarse, samp, uv, o, coarseValidUV);
+        dst.write(float4(acc * (1.0 / 16.0) + fine.read(p).rgb, 1.0), p);
     }
 
     // Bloom overlay: 9-tap tent composite added on top of the already-drawn

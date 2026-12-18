@@ -120,6 +120,16 @@ struct FXSettings: Codable {
     static let defaultTypingColor: String = ColorHex.defaultTyping
     static let defaultTypingColorEnd: String = ColorHex.defaultTypingEnd
     static let defaultTypingPalette: [WeightedColor] = []
+    static let defaultOverlayCap4KEnabled: Bool = true
+    static let defaultHighLoadProtectionEnabled: Bool = true
+    static let defaultHighLoadThresholdMs: Float = 20.0
+    static let highLoadThresholdMinMs: Float = 10.0
+    static let highLoadThresholdMaxMs: Float = 60.0
+    static let defaultHighLoadDisableBloom: Bool = true
+    static let defaultHighLoadReduceParticles: Bool = false
+    static let defaultHighLoadThrottleFPS: Bool = true
+    static let defaultHighLoadPauseOverlay: Bool = true
+    static let defaultHighLoadHideOnWindowDrag: Bool = true
 
     var diskScale: Float = defaultDiskScale
     var ringScale: Float = defaultRingScale
@@ -215,6 +225,15 @@ struct FXSettings: Codable {
     var typingBackoffDiskOpacityDrop: Float = 0.5
     var typingBackoffRingOpacityDrop: Float = 0.5
 
+    var overlayCap4KEnabled: Bool = defaultOverlayCap4KEnabled
+    var highLoadProtectionEnabled: Bool = defaultHighLoadProtectionEnabled
+    var highLoadThresholdMs: Float = defaultHighLoadThresholdMs
+    var highLoadDisableBloom: Bool = defaultHighLoadDisableBloom
+    var highLoadReduceParticles: Bool = defaultHighLoadReduceParticles
+    var highLoadThrottleFPS: Bool = defaultHighLoadThrottleFPS
+    var highLoadPauseOverlay: Bool = defaultHighLoadPauseOverlay
+    var highLoadHideOnWindowDrag: Bool = defaultHighLoadHideOnWindowDrag
+
     subscript<T>(dynamicMember keyPath: WritableKeyPath<ColorConfiguration, T>) -> T {
         get { colors[keyPath: keyPath] }
         set { colors[keyPath: keyPath] = newValue }
@@ -247,6 +266,9 @@ struct FXSettings: Codable {
         case typingBackoffGlyphCountBias, typingBackoffParticleCountBias
         case typingBackoffGlyphOpacityDrop, typingBackoffParticleOpacityDrop
         case typingBackoffDiskOpacityDrop, typingBackoffRingOpacityDrop
+        case overlayCap4KEnabled, highLoadProtectionEnabled, highLoadThresholdMs
+        case highLoadDisableBloom, highLoadReduceParticles, highLoadThrottleFPS, highLoadPauseOverlay
+        case highLoadHideOnWindowDrag
     }
 
     init() {}
@@ -349,6 +371,15 @@ struct FXSettings: Codable {
         try c.applyClamped(.typingBackoffParticleOpacityDrop, to: &typingBackoffParticleOpacityDrop, 0...1)
         try c.applyClamped(.typingBackoffDiskOpacityDrop, to: &typingBackoffDiskOpacityDrop, 0...1)
         try c.applyClamped(.typingBackoffRingOpacityDrop, to: &typingBackoffRingOpacityDrop, 0...1)
+
+        try c.apply(.overlayCap4KEnabled, to: &overlayCap4KEnabled)
+        try c.apply(.highLoadProtectionEnabled, to: &highLoadProtectionEnabled)
+        try c.applyClamped(.highLoadThresholdMs, to: &highLoadThresholdMs, Self.highLoadThresholdMinMs...Self.highLoadThresholdMaxMs)
+        try c.apply(.highLoadDisableBloom, to: &highLoadDisableBloom)
+        try c.apply(.highLoadReduceParticles, to: &highLoadReduceParticles)
+        try c.apply(.highLoadThrottleFPS, to: &highLoadThrottleFPS)
+        try c.apply(.highLoadPauseOverlay, to: &highLoadPauseOverlay)
+        try c.apply(.highLoadHideOnWindowDrag, to: &highLoadHideOnWindowDrag)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -440,6 +471,14 @@ struct FXSettings: Codable {
         try c.encode(typingBackoffParticleOpacityDrop, forKey: .typingBackoffParticleOpacityDrop)
         try c.encode(typingBackoffDiskOpacityDrop, forKey: .typingBackoffDiskOpacityDrop)
         try c.encode(typingBackoffRingOpacityDrop, forKey: .typingBackoffRingOpacityDrop)
+        try c.encode(overlayCap4KEnabled, forKey: .overlayCap4KEnabled)
+        try c.encode(highLoadProtectionEnabled, forKey: .highLoadProtectionEnabled)
+        try c.encode(highLoadThresholdMs, forKey: .highLoadThresholdMs)
+        try c.encode(highLoadDisableBloom, forKey: .highLoadDisableBloom)
+        try c.encode(highLoadReduceParticles, forKey: .highLoadReduceParticles)
+        try c.encode(highLoadThrottleFPS, forKey: .highLoadThrottleFPS)
+        try c.encode(highLoadPauseOverlay, forKey: .highLoadPauseOverlay)
+        try c.encode(highLoadHideOnWindowDrag, forKey: .highLoadHideOnWindowDrag)
     }
 
     static let knownKeys: Set<String> = Set(CodingKeys.allCases.map(\.rawValue)).union(ColorConfiguration.knownKeys)

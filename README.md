@@ -10,7 +10,7 @@
 
 <p align="center">原生 macOS（Swift + Metal）<strong>蔚蓝档案（Blue Archive）</strong> 鼠标点击特效、指针尾迹与打字按键特效悬浮层。</p>
 
-> 基于 [HarryHello/ba-click-mac](https://github.com/HarryHello/ba-click-mac) 二次开发 · 当前版本：**v3.0.2** · [与上游对比](https://github.com/HarryHello/ba-click-mac/compare/main...KafuuKion:ba-click-ex:main)
+> 基于 [HarryHello/ba-click-mac](https://github.com/HarryHello/ba-click-mac) 二次开发 · 当前版本：**v3.1.1** · [与上游对比](https://github.com/HarryHello/ba-click-mac/compare/main...KafuuKion:ba-click-ex:main)
 
 ---
 
@@ -26,7 +26,7 @@
 
 ### 极致省电与流畅度
 - **极低资源占用**：静默待机几乎不占 CPU（约 `0%`），持续移动与点击拖尾时在 Apple Silicon 上仅约 `5%` CPU。
-- **不拖慢系统操作**：高负载下切换窗口或应用依然跟手流畅，无延迟卡顿。
+- **不拖慢系统操作**：渲染与可绘制缓冲获取全量迁出主线程，仅在 GPU 完成后再提交 WindowServer 合成，支持默认 4K 像素预算上限与可自由组合的高负载分级保护，在重负载下拖拽窗口或切换应用依然跟手流畅。
 - **按电池状态自动启停**：支持「仅连接电源时启用」，离电自动静音省电。
 
 ### 更细腻的视觉与屏幕适配

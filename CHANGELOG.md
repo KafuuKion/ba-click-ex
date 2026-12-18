@@ -6,6 +6,31 @@ All notable changes to **BA Click EX** — the native macOS (Swift + Metal) vers
 
 ## [Unreleased]
 
+## [3.1.1] - 2026-12-18
+
+### Fixed / 修复
+- **真正消除空闲/停用与拖拽窗口时的 WindowServer 合成迟滞**：
+  - **真隐藏全屏叠加层**：当特效关闭、应用进入禁用/电池省电、触发高负载暂停，或画面空闲超过 `0.5s` 无活动粒子时，不再只停留在透明空窗占位，而是主动执行 `orderOut(nil)` + `setIsVisible(false)`，使静态或闲置期间对 WindowServer 零合成负担。
+  - **拖拽/调整任意窗口即刻让出叠加层（`highLoadHideOnWindowDrag`，默认开启）**：在「通用 → 性能与流畅度」新增可组合勾选开关。无需录屏或辅助功能额外权限，仅在按住左键并检测到所在窗口发生移动或缩放时，立即在拖拽期间撤下全屏透明叠加层（松手即自动恢复）；普通框选文本、滑动条或点击不受影响。
+  - **修复高负载保护的端到端延迟盲区并接入全系统 GPU 占用感知**：
+    - `Renderer.submitFrame` 改从分发入口开始计时，把 `CAMetalLayer.nextDrawable()` 等 WindowServer 背压等待也计入 `turnaroundMs`；
+    - 新增 `SystemGPUMonitor`（通过 IOKit `IOAccelerator` `PerformanceStatistics` 读取 `Device/Renderer Utilization %`，默认仅在开启特效与高负载保护时按 `0.25s` 轻量采样），与延迟 EMA 共同驱动分层保护与自动恢复。
+
+## [3.1.0] - 2026-12-18
+
+### Changed / 渲染解耦与高负载防卡顿重构
+- **彻底解耦叠加层渲染与 WindowServer / 窗口拖拽**：
+  - 将 `commandBuffer.present(drawable)` 从编码提交前移入 `commandBuffer.addCompletedHandler`（GPU 写入完成后再提交显示），切断 WindowServer 在高负载下因等待未完成 `IOSurface` 围栏导致的“拖拽窗口跟着应用帧率步进”锁步现象。
+  - 移除主线程 `MTKView.draw()`，改为原生三缓冲 `CAMetalLayer`（`maximumDrawableCount = 3`）+ 独立低优先级串行队列 `local.ba-click-ex.render` 异步驱动，主线程回调与设置窗口完全不触碰 Metal 编码或 `nextDrawable()`。
+  - 优化 Compute Bloom 金字塔为仅针对当前粒子/尾迹活跃包围盒（ROI）的局部计算与带边界零采样，消除整屏全像素盲算与边缘旧帧串色。
+  - 将 `ProcessInfo` 活动声明调整为 `.userInitiatedAllowingIdleSystemSleep`，并为 `TypingFontPreset` 字体解析增加线程锁以保证后台安全栅格化。
+- **叠加层 4K 分辨率上限开关（`overlayCap4KEnabled`，默认开启）**：在「通用 → 性能与流畅度」新增开关，在 5K/6K/8K 等超高分辨率屏幕上默认按 4K 像素预算等比压缩叠加层绘制分辨率，大幅降低 WindowServer 合成带宽；手动关闭后始终按原生全分辨率绘制。
+- **可组合多层高负载自动保护（`highLoadProtectionEnabled`，默认开启）**：以真实 GPU 帧完成延迟 EMA 与可调延迟阈值滑块（`10–60 ms`，默认 `20 ms`）为依据，提供 4 项可自由组合勾选的降级策略，负载回落后自动复原：
+  - 轻度：临时关闭外发光（默认开启）
+  - 轻/中度：降低绘制帧率（1/2 → 1/4 频，鼠标采样保持全速，默认开启）
+  - 中度：暂停移动/按住伴随粒子（默认关闭）
+  - 重度：短暂暂停叠加层渲染（`0.6–2.0 s` 试探自动恢复，默认开启）
+
 ## [3.0.2] - 2026-12-18
 
 ### Changed / 打字自适应统一缩放
