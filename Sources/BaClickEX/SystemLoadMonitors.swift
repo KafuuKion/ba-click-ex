@@ -29,7 +29,7 @@ final class SystemGPUMonitor {
     }
 
     static func parseUtilizationPercent(from stats: [String: Any]) -> Int? {
-        let keys = ["Device Utilization %", "Renderer Utilization %"]
+        let keys = ["Device Utilization %", "Renderer Utilization %", "Tiler Utilization %"]
         var best: Int?
         for key in keys {
             if let num = stats[key] as? NSNumber {
@@ -120,14 +120,18 @@ final class SystemGPUMonitor {
 final class WindowDragDetector {
     var onWindowDragChanged: ((Bool) -> Void)?
 
-    private let probeQueue = DispatchQueue(label: "local.ba-click-ex.window-drag", qos: .utility)
+    private let probeQueue = DispatchQueue(label: "local.ba-click-ex.window-drag", qos: .userInitiated)
     private let lock = NSLock()
     private var sessionID: UInt64 = 0
     private var startPointNS: NSPoint = .zero
     private var latestPointNS: NSPoint = .zero
     private var startPointCG: CGPoint = .zero
+    private var primaryScreenHeight: CGFloat = 0
     private var baselineBounds: [UInt32: CGRect]?
     private var lastProbedDistance: CGFloat = 0
+    private var lastProbedPoint: NSPoint = .zero
+    private var lastProbeAt: Double = 0
+    private var probeCount = 0
     private var probeInFlight = false
     private var _isDraggingWindow = false
 
@@ -137,23 +141,47 @@ final class WindowDragDetector {
         return _isDraggingWindow
     }
 
+    /// Early checkpoints catch ordinary title-bar drags within a few points;
+    /// after them the detector keeps re-probing (rate-limited) for the whole
+    /// press so drags that start late (hold-then-drag, slow first frames under
+    /// WindowServer load, custom chrome) are still caught.
+    static let earlyCheckpoints: [CGFloat] = [4, 12, 28, 48]
+    static let continuousMinStep: CGFloat = 6
+    static let continuousMinInterval: Double = 0.08
+    static let maxProbesPerPress = 48
+
+    /// Pure scheduling rule (unit-tested): should a new probe start now?
+    static func shouldProbe(
+        distanceFromStart: CGFloat,
+        lastProbedDistance: CGFloat,
+        distanceFromLastProbe: CGFloat,
+        sinceLastProbe: Double,
+        probeCount: Int
+    ) -> Bool {
+        guard probeCount < maxProbesPerPress else { return false }
+        if let next = earlyCheckpoints.first(where: { $0 > lastProbedDistance }) {
+            return distanceFromStart >= next
+        }
+        return distanceFromLastProbe >= continuousMinStep && sinceLastProbe >= continuousMinInterval
+    }
+
     static func toCGPoint(_ nsPoint: NSPoint, primaryScreenHeight: CGFloat) -> CGPoint {
         CGPoint(x: nsPoint.x, y: primaryScreenHeight - nsPoint.y)
     }
 
     static func hasWindowMovedOrResized(
         startPointCG: CGPoint,
+        currentPointCG: CGPoint? = nil,
         before: [UInt32: CGRect],
         after: [UInt32: CGRect],
-        edgeMargin: CGFloat = 14,
+        edgeMargin: CGFloat = 20,
         minDelta: CGFloat = 2
     ) -> Bool {
         for (windowNumber, beforeRect) in before {
-            let hitRect = beforeRect.insetBy(dx: -edgeMargin, dy: -edgeMargin)
-            guard hitRect.contains(startPointCG),
-                  let afterRect = after[windowNumber] else {
-                continue
-            }
+            guard let afterRect = after[windowNumber] else { continue }
+            let hitBefore = beforeRect.insetBy(dx: -edgeMargin, dy: -edgeMargin).contains(startPointCG)
+            let hitAfter = currentPointCG.map { afterRect.insetBy(dx: -edgeMargin, dy: -edgeMargin).contains($0) } ?? false
+            guard hitBefore || hitAfter else { continue }
             if abs(afterRect.origin.x - beforeRect.origin.x) >= minDelta
                 || abs(afterRect.origin.y - beforeRect.origin.y) >= minDelta
                 || abs(afterRect.size.width - beforeRect.size.width) >= minDelta
@@ -164,7 +192,7 @@ final class WindowDragDetector {
         return false
     }
 
-    private static func captureLayer0Bounds(excluding excludedWindowNumbers: Set<UInt32>) -> [UInt32: CGRect] {
+    private static func captureWindowBounds(excluding excludedWindowNumbers: Set<UInt32>) -> [UInt32: CGRect] {
         guard let list = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
@@ -174,7 +202,7 @@ final class WindowDragDetector {
         var result: [UInt32: CGRect] = [:]
         result.reserveCapacity(list.count)
         for info in list {
-            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
+            guard let layer = info[kCGWindowLayer as String] as? Int, layer >= 0 && layer < 100 else { continue }
             if let onscreen = info[kCGWindowIsOnscreen as String] as? Bool, !onscreen { continue }
             guard let winNum = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
                   winNum != 0,
@@ -203,8 +231,12 @@ final class WindowDragDetector {
         startPointNS = nsPoint
         latestPointNS = nsPoint
         startPointCG = startCG
+        self.primaryScreenHeight = primaryScreenHeight
         baselineBounds = nil
         lastProbedDistance = 0
+        lastProbedPoint = nsPoint
+        lastProbeAt = 0
+        probeCount = 0
         probeInFlight = false
         wasDragging = _isDraggingWindow
         _isDraggingWindow = false
@@ -216,7 +248,7 @@ final class WindowDragDetector {
 
         probeQueue.async { [weak self] in
             guard let self else { return }
-            let bounds = Self.captureLayer0Bounds(excluding: overlayWindowNumbers)
+            let bounds = Self.captureWindowBounds(excluding: overlayWindowNumbers)
             var deferredMovePoint: NSPoint?
             self.lock.lock()
             guard self.sessionID == sid else {
@@ -231,42 +263,80 @@ final class WindowDragDetector {
             self.lock.unlock()
 
             if let deferredMovePoint {
-                self.pointerMoved(to: deferredMovePoint, overlayWindowNumbers: overlayWindowNumbers)
+                self.pointerMoved(
+                    to: deferredMovePoint,
+                    primaryScreenHeight: primaryScreenHeight,
+                    overlayWindowNumbers: overlayWindowNumbers
+                )
             }
         }
     }
 
-    func pointerMoved(to nsPoint: NSPoint, overlayWindowNumbers: Set<UInt32>) {
+    func pointerMoved(
+        to nsPoint: NSPoint,
+        primaryScreenHeight: CGFloat? = nil,
+        overlayWindowNumbers: Set<UInt32>
+    ) {
         let sid: UInt64
         let before: [UInt32: CGRect]
         let startCG: CGPoint
+        let currentCG: CGPoint?
 
         lock.lock()
-        guard sessionID != 0, !_isDraggingWindow else {
+        if sessionID == 0 {
+            lock.unlock()
+            if let primaryScreenHeight {
+                beginPotentialDrag(
+                    at: nsPoint,
+                    primaryScreenHeight: primaryScreenHeight,
+                    overlayWindowNumbers: overlayWindowNumbers
+                )
+            }
+            return
+        }
+        guard !_isDraggingWindow else {
             lock.unlock()
             return
         }
+        if let primaryScreenHeight, primaryScreenHeight > 0 {
+            self.primaryScreenHeight = primaryScreenHeight
+        }
         latestPointNS = nsPoint
         let dist = hypot(nsPoint.x - startPointNS.x, nsPoint.y - startPointNS.y)
-        let nextThreshold: CGFloat = lastProbedDistance < 4 ? 4 : (lastProbedDistance < 18 ? 18 : 48)
-        guard dist >= nextThreshold,
-              !probeInFlight,
-              lastProbedDistance < 48,
-              let capturedBefore = baselineBounds else {
+        let now = CACurrentMediaTime()
+        guard !probeInFlight,
+              let capturedBefore = baselineBounds,
+              Self.shouldProbe(
+                  distanceFromStart: dist,
+                  lastProbedDistance: lastProbedDistance,
+                  distanceFromLastProbe: hypot(nsPoint.x - lastProbedPoint.x, nsPoint.y - lastProbedPoint.y),
+                  sinceLastProbe: lastProbeAt > 0 ? now - lastProbeAt : .infinity,
+                  probeCount: probeCount
+              ) else {
             lock.unlock()
             return
         }
         probeInFlight = true
         lastProbedDistance = dist
+        lastProbedPoint = nsPoint
+        lastProbeAt = now
+        probeCount += 1
         sid = sessionID
         before = capturedBefore
         startCG = startPointCG
+        let screenHeight = self.primaryScreenHeight
+        currentCG = screenHeight > 0 ? Self.toCGPoint(nsPoint, primaryScreenHeight: screenHeight) : nil
         lock.unlock()
 
         probeQueue.async { [weak self] in
             guard let self else { return }
-            let after = Self.captureLayer0Bounds(excluding: overlayWindowNumbers)
-            let moved = Self.hasWindowMovedOrResized(startPointCG: startCG, before: before, after: after)
+            let after = Self.captureWindowBounds(excluding: overlayWindowNumbers)
+            let moved = Self.hasWindowMovedOrResized(
+                startPointCG: startCG,
+                currentPointCG: currentCG,
+                before: before,
+                after: after
+            )
 
             var shouldNotify = false
             self.lock.lock()
@@ -295,6 +365,8 @@ final class WindowDragDetector {
         sessionID = 0
         baselineBounds = nil
         lastProbedDistance = 0
+        lastProbeAt = 0
+        probeCount = 0
         probeInFlight = false
         wasDragging = _isDraggingWindow
         _isDraggingWindow = false

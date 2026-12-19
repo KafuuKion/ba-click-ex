@@ -491,13 +491,14 @@ func testVersionCompare() {
 }
 
 func testAppInfoVersion() {
-    expect(AppInfo.fallbackVersion == "3.1.1", "fallbackVersion is the current fork release")
-    expect(UpdateManager.normalizeVersion(AppInfo.fallbackVersion) == [3, 1, 1], "fallbackVersion is three-part")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "3.1.0") == 1, "3.1.1 is after 3.1.0")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "3.0.2") == 1, "3.1.1 is after 3.0.2")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "3.0.1") == 1, "3.1.1 is after 3.0.1")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "2.5.0") == 1, "3.1.1 is after 2.5.0")
-    expect(UpdateManager.compare(AppInfo.fallbackVersion, "1.0.0") == 1, "3.1.1 is after upstream 1.0.0")
+    expect(AppInfo.fallbackVersion == "3.1.2", "fallbackVersion is the current fork release")
+    expect(UpdateManager.normalizeVersion(AppInfo.fallbackVersion) == [3, 1, 2], "fallbackVersion is three-part")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "3.1.1") == 1, "3.1.2 is after 3.1.1")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "3.1.0") == 1, "3.1.2 is after 3.1.0")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "3.0.2") == 1, "3.1.2 is after 3.0.2")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "3.0.1") == 1, "3.1.2 is after 3.0.1")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "2.5.0") == 1, "3.1.2 is after 2.5.0")
+    expect(UpdateManager.compare(AppInfo.fallbackVersion, "1.0.0") == 1, "3.1.2 is after upstream 1.0.0")
     expect(AppInfo.repoURL.absoluteString.contains("KafuuKion/ba-click-ex"), "repo URL is this fork")
     expect(AppInfo.releasesURL.absoluteString.contains("KafuuKion/ba-click-ex"), "releases URL is this fork")
     expect(AppInfo.latestReleaseAPI.absoluteString.contains("KafuuKion/ba-click-ex"), "latest-release API is this fork")
@@ -2501,6 +2502,125 @@ func testCaretLocatorValidation() {
     )
     expect(abs(newlineBufferShifted.minY - 855) < 0.01, "Signal 2 shifts all-newline line 2+ using probeZeroRect above frame.minY")
 
+    // Vertical compatibility guard: reject stale Firefox neighbor character bounds
+    // whose X lines up with the live caret but whose Y lags behind by ~2.5 lines.
+    let ffZero = CGRect(x: 778, y: 621.5, width: 1, height: 21.5)
+    let ffStalePrev = CGRect(x: 769.5, y: 559.5, width: 8.5, height: 21.5)
+    expect(!CaretLocator.isNeighborCharRectVerticallyCompatible(charRect: ffStalePrev, zeroRect: ffZero, allowAppKitShift: false),
+           "rejects stale Firefox Gemini neighbor char rect (allowAppKitShift=false)")
+    expect(!CaretLocator.isNeighborCharRectVerticallyCompatible(charRect: ffStalePrev, zeroRect: ffZero, allowAppKitShift: true),
+           "rejects stale Firefox Gemini neighbor char rect (allowAppKitShift=true)")
+    expect(CaretLocator.isNeighborCharRectVerticallyCompatible(charRect: CGRect(x: 769.5, y: 621.5, width: 8.5, height: 21.5), zeroRect: ffZero, allowAppKitShift: false),
+           "accepts same-line neighbor char rect (dy=0)")
+    expect(CaretLocator.isNeighborCharRectVerticallyCompatible(charRect: CGRect(x: 769.5, y: 624.5, width: 8.5, height: 21.5), zeroRect: ffZero, allowAppKitShift: false),
+           "accepts same-line neighbor char rect (dy=3)")
+    let appKitZero = CGRect(x: 200, y: 100, width: 0, height: 20)
+    let appKitChar = CGRect(x: 192, y: 120, width: 8, height: 20)
+    expect(CaretLocator.isNeighborCharRectVerticallyCompatible(charRect: appKitChar, zeroRect: appKitZero, allowAppKitShift: true),
+           "accepts AppKit 1-line-up shifted neighbor char rect when allowed")
+    expect(!CaretLocator.isNeighborCharRectVerticallyCompatible(charRect: appKitChar, zeroRect: appKitZero, allowAppKitShift: false),
+           "rejects AppKit 1-line-up shifted neighbor char rect for non-native apps")
+    expect(!CaretLocator.isNeighborCharRectVerticallyCompatible(charRect: CGRect(x: 192, y: 162, width: 8, height: 20), zeroRect: appKitZero, allowAppKitShift: true),
+           "rejects large downward mismatch even with allowAppKitShift=true")
+
+    // Stretched Firefox/Gecko caret normalization: keep live bottom edge (maxY)
+    // and shrink height back to the real glyph height (fixes both ~2-line Y lift
+    // and 5x oversized adaptive scaling).
+    let ffStretchedLine2 = CaretLocator.normalizedStretchedCaretRect(
+        CGRect(x: 809.5, y: 527.5, width: 1, height: 115.5),
+        referenceCharHeight: 21.5
+    )
+    expect(abs(ffStretchedLine2.minX - 809.5) < 0.01
+        && abs(ffStretchedLine2.minY - 621.5) < 0.01
+        && abs(ffStretchedLine2.maxY - 643.0) < 0.01
+        && abs(ffStretchedLine2.midY - 632.25) < 0.01
+        && abs(ffStretchedLine2.height - 21.5) < 0.01,
+           "normalizes stretched Firefox line 2 caret to live bottom edge and 21.5pt height")
+
+    let ffStretchedLine1 = CaretLocator.normalizedStretchedCaretRect(
+        CGRect(x: 1008, y: 503.5, width: 1, height: 115.5),
+        referenceCharHeight: 21.5
+    )
+    expect(abs(ffStretchedLine1.minY - 597.5) < 0.01
+        && abs(ffStretchedLine1.maxY - 619.0) < 0.01
+        && abs(ffStretchedLine2.maxY - ffStretchedLine1.maxY - 24.0) < 0.01,
+           "normalizes stretched Firefox line 1 caret exactly 1 line pitch (24pt) above line 2")
+
+    let genuineLarge = CaretLocator.normalizedStretchedCaretRect(
+        CGRect(x: 200, y: 300, width: 1, height: 60),
+        referenceCharHeight: 60
+    )
+    expect(abs(genuineLarge.height - 60) < 0.01 && abs(genuineLarge.minY - 300) < 0.01,
+           "leaves genuine 60pt caret untouched")
+
+    let normalCaret = CaretLocator.normalizedStretchedCaretRect(
+        CGRect(x: 778, y: 621.5, width: 1, height: 21.5),
+        referenceCharHeight: 21.5
+    )
+    expect(normalCaret == CGRect(x: 778, y: 621.5, width: 1, height: 21.5),
+           "leaves normal 21.5pt caret untouched")
+
+    let wideRect = CaretLocator.normalizedStretchedCaretRect(
+        CGRect(x: 200, y: 300, width: 12, height: 115.5),
+        referenceCharHeight: 21.5
+    )
+    expect(wideRect == CGRect(x: 200, y: 300, width: 12, height: 115.5),
+           "leaves wide non-caret rect untouched")
+
+    // FirefoxCaretCache: rigid vertical offset & transient glitch suppression
+    var ffCache = CaretLocator.FirefoxCaretCache()
+    ffCache.recordLive(
+        pid: 4242,
+        liveRect: CGRect(x: 809.5, y: 621.5, width: 1, height: 21.5),
+        staleCharMinY: 571.5,
+        location: 47,
+        now: 100.0
+    )
+    expect(abs(ffCache.offsetY - 50.0) < 0.01, "FirefoxCaretCache learns rigid +50pt offset")
+
+    let shiftedLine2 = ffCache.adjustedFallbackRect(
+        CGRect(x: 818, y: 571.5, width: 8.5, height: 21.5),
+        pid: 4242,
+        now: 100.1
+    )
+    expect(abs(shiftedLine2.minY - 621.5) < 0.01, "shifts stale Line 2 neighbor down to live caret Y")
+
+    let shiftedLine1 = ffCache.adjustedFallbackRect(
+        CGRect(x: 1002, y: 547.5, width: 6, height: 21.5),
+        pid: 4242,
+        now: 100.2
+    )
+    expect(abs(shiftedLine1.minY - 597.5) < 0.01, "shifts wrapped Line 1 neighbor by same rigid offset")
+
+    let unrelatedBox = CGRect(x: 300, y: 200, width: 8, height: 21.5)
+    expect(ffCache.adjustedFallbackRect(unrelatedBox, pid: 4242, now: 100.2) == unrelatedBox,
+           "does not shift unrelated input box outside wrap tolerance")
+    expect(ffCache.adjustedFallbackRect(CGRect(x: 818, y: 571.5, width: 8.5, height: 21.5), pid: 4242, now: 103.5).minY == 571.5,
+           "does not shift after maxAge (3.0s) expires")
+    expect(ffCache.adjustedFallbackRect(CGRect(x: 818, y: 571.5, width: 8.5, height: 21.5), pid: 9999, now: 100.1).minY == 571.5,
+           "does not shift for a different PID")
+
+    expect(ffCache.isTransientStaleZeroJump(CGRect(x: 818, y: 571.5, width: 1, height: 21.5), pid: 4242, location: 48, now: 100.1),
+           "detects transient stale jump while typing at adjacent location")
+    expect(!ffCache.isTransientStaleZeroJump(CGRect(x: 650, y: 571.5, width: 1, height: 21.5), pid: 4242, location: 5, now: 100.1),
+           "allows genuine jump when cursor location moved far")
+
+    let boxFrame = CGRect(x: 624.5, y: 546, width: 612, height: 48)
+    expect(ffCache.shouldRejectTopLeftGlitch(
+        candidateAXRect: CGRect(x: 624.5, y: 546, width: 1, height: 21.5),
+        editableFrame: boxFrame,
+        pid: 4242,
+        location: 47,
+        now: 100.2
+    ), "rejects transient jump to input box top-left when loc > 0")
+    expect(!ffCache.shouldRejectTopLeftGlitch(
+        candidateAXRect: CGRect(x: 624.5, y: 546, width: 1, height: 21.5),
+        editableFrame: boxFrame,
+        pid: 4242,
+        location: 0,
+        now: 100.2
+    ), "allows top-left when loc == 0 (legitimate Cmd+A / start of box)")
+
     // Zoomed AXWebArea -> AXScrollArea screen-coordinate mapping (Feishu 110% zoom live probe values)
     let feishuWeb = CGRect(x: 1460, y: 563, width: 954, height: 882)
     let feishuScroll = CGRect(x: 1608, y: 620, width: 1048, height: 969)
@@ -3477,6 +3597,150 @@ testSettingsPanelCloseHotkey()
 testSettingsStore()
 testSettingsResetToDefaults()
 testVersionCompare()
+
+func testCompactOverlayRegion() {
+    let screen = SIMD2<Float>(3840, 2160)
+    var planner = OverlayRegionPlanner()
+
+    // Legacy mode: always the full display.
+    let full = planner.plan(contentMin: SIMD2(100, 100), contentMax: SIMD2(200, 200), screenSize: screen, compact: false, now: 0)
+    expect(full == OverlayRegion.full(screen), "compact=false keeps full-screen region")
+
+    planner.reset()
+    // A click burst near the middle: small, grid-snapped region that covers it.
+    let lo = SIMD2<Float>(1800, 1000), hi = SIMD2<Float>(2000, 1150)
+    let r1 = planner.plan(contentMin: lo, contentMax: hi, screenSize: screen, compact: true, now: 0)
+    expect(r1.contains(min: lo, max: hi), "compact region covers content")
+    expect(r1.area < full.area * 0.1, "compact region is far smaller than the display")
+    expect(OverlayRegionPlanner.sizeBuckets.contains(r1.width)
+        && OverlayRegionPlanner.sizeBuckets.contains(r1.height), "region size snaps to coarse bucket")
+    expect(r1.width >= (hi.x - lo.x) + 2 * OverlayRegionPlanner.slack - 0.5, "region keeps slack around content")
+    expect(OverlayRegionPlanner.shrinkDelay >= 2.5, "shrink delay prevents IOSurface thrashing")
+
+    // Small motion inside the slack: region is sticky (no relocation).
+    let r2 = planner.plan(contentMin: lo + SIMD2(40, -30), contentMax: hi + SIMD2(40, -30), screenSize: screen, compact: true, now: 0.016)
+    expect(r2 == r1, "small motion keeps the same region")
+
+    // Content moves away but still fits the current size: slide only (same drawable size).
+    let far = SIMD2<Float>(600, 300)
+    let r3 = planner.plan(contentMin: lo + far, contentMax: hi + far, screenSize: screen, compact: true, now: 0.032)
+    expect(r3.width == r1.width && r3.height == r1.height, "moving content slides region without resizing")
+    expect(r3.contains(min: lo + far, max: hi + far), "slid region covers moved content")
+
+    // Content grows (long trail): region grows to cover it.
+    let bigLo = SIMD2<Float>(500, 400), bigHi = SIMD2<Float>(2600, 1500)
+    let r4 = planner.plan(contentMin: bigLo, contentMax: bigHi, screenSize: screen, compact: true, now: 0.05)
+    expect(r4.contains(min: bigLo, max: bigHi), "grown region covers long trail")
+    expect(r4.fits(in: screen), "grown region stays on screen")
+
+    // Content shrinks back: oversized region persists through shrinkDelay (2.5s), then shrinks.
+    let r5 = planner.plan(contentMin: lo, contentMax: hi, screenSize: screen, compact: true, now: 0.1)
+    expect(r5 == r4, "oversized region is kept during shrink delay")
+    let r5b = planner.plan(contentMin: lo, contentMax: hi, screenSize: screen, compact: true, now: 1.5)
+    expect(r5b == r4, "oversized region stays sticky before 2.5s delay elapses")
+    let r6 = planner.plan(contentMin: lo, contentMax: hi, screenSize: screen, compact: true, now: 0.1 + OverlayRegionPlanner.shrinkDelay + 0.01)
+    expect(r6.area < r4.area && r6.contains(min: lo, max: hi), "oversized region shrinks after delay")
+
+    // Empty frame keeps (clears) the current region.
+    let r7 = planner.plan(contentMin: nil, contentMax: nil, screenSize: screen, compact: true, now: 1.0)
+    expect(r7 == r6, "empty frame clears the currently presented region")
+
+    // Edge content: clamped inside the display and still covering content.
+    let edgeLo = SIMD2<Float>(-50, 2100), edgeHi = SIMD2<Float>(60, 2200)
+    let r8 = planner.plan(contentMin: edgeLo, contentMax: edgeHi, screenSize: screen, compact: true, now: 2.0)
+    expect(r8.fits(in: screen) && r8.x == 0 && r8.maxY <= 2160.5, "edge region clamped to display")
+    expect(r8.contains(min: SIMD2(0, 2100), max: SIMD2(60, 2160)), "edge region covers on-screen part")
+
+    // Screen shrink invalidates an off-screen region.
+    let small = SIMD2<Float>(1440, 900)
+    let r9 = planner.plan(contentMin: SIMD2(100, 100), contentMax: SIMD2(150, 150), screenSize: small, compact: true, now: 3.0)
+    expect(r9.fits(in: small), "region revalidated after display change")
+
+    // Pixel size follows the effective scale.
+    let px = OverlayRegion(x: 0, y: 0, width: 512, height: 256).pixelSize(scale: 2)
+    expect(px.width == 1024 && px.height == 512, "region pixel size uses effective scale")
+    let vp = OverlayRegion(x: 64, y: 128, width: 512, height: 256).viewport
+    expect(vp == SIMD4<Float>(64, 128, 512, 256), "viewport uniform = origin + size")
+
+    // Settings default + round-trip.
+    expect(FXSettings().overlayCompactRegionEnabled == true, "overlayCompactRegionEnabled defaults to true")
+    var custom = FXSettings()
+    custom.overlayCompactRegionEnabled = false
+    if let data = try? JSONEncoder().encode(custom),
+       let decoded = try? JSONDecoder().decode(FXSettings.self, from: data) {
+        expect(decoded.overlayCompactRegionEnabled == false, "round-trip overlayCompactRegionEnabled=false")
+    } else {
+        expect(false, "overlayCompactRegionEnabled JSON round-trip succeeded")
+    }
+    if let legacy = try? JSONDecoder().decode(FXSettings.self, from: Data("{}".utf8)) {
+        expect(legacy.overlayCompactRegionEnabled == true, "legacy settings without key default to compact region")
+    }
+
+    // Window-drag probe schedule: early checkpoints, then rate-limited continuous probes.
+    expect(WindowDragDetector.shouldProbe(distanceFromStart: 4, lastProbedDistance: 0, distanceFromLastProbe: 4, sinceLastProbe: .infinity, probeCount: 0),
+           "first probe at 4pt")
+    expect(!WindowDragDetector.shouldProbe(distanceFromStart: 10, lastProbedDistance: 4, distanceFromLastProbe: 6, sinceLastProbe: 0.2, probeCount: 1),
+           "waits for next early checkpoint")
+    expect(WindowDragDetector.shouldProbe(distanceFromStart: 200, lastProbedDistance: 60, distanceFromLastProbe: 20, sinceLastProbe: 0.1, probeCount: 5),
+           "keeps probing after 48pt (late drags)")
+    expect(!WindowDragDetector.shouldProbe(distanceFromStart: 200, lastProbedDistance: 60, distanceFromLastProbe: 20, sinceLastProbe: 0.02, probeCount: 5),
+           "continuous probes are rate-limited")
+    expect(!WindowDragDetector.shouldProbe(distanceFromStart: 200, lastProbedDistance: 60, distanceFromLastProbe: 20, sinceLastProbe: 1, probeCount: WindowDragDetector.maxProbesPerPress),
+           "probe count is capped per press")
+
+    // Delayed-baseline recovery: window already moved past startPointCG, cursor sits inside afterRect.
+    let delayedBefore: [UInt32: CGRect] = [
+        42: CGRect(x: 400, y: 200, width: 500, height: 300),
+        99: CGRect(x: 1100, y: 200, width: 400, height: 300),
+    ]
+    let delayedAfter: [UInt32: CGRect] = [
+        42: CGRect(x: 460, y: 200, width: 500, height: 300),
+        99: CGRect(x: 1180, y: 240, width: 400, height: 300),
+    ]
+    expect(
+        WindowDragDetector.hasWindowMovedOrResized(
+            startPointCG: CGPoint(x: 350, y: 220),
+            currentPointCG: CGPoint(x: 480, y: 220),
+            before: delayedBefore,
+            after: delayedAfter
+        ),
+        "delayed baseline detects window when currentPointCG lands inside afterRect"
+    )
+    expect(
+        !WindowDragDetector.hasWindowMovedOrResized(
+            startPointCG: CGPoint(x: 100, y: 100),
+            currentPointCG: CGPoint(x: 150, y: 150),
+            before: delayedBefore,
+            after: delayedAfter
+        ),
+        "delayed baseline still ignores unrelated window movement"
+    )
+
+    // SystemGPUMonitor reads Tiler Utilization %.
+    expect(
+        SystemGPUMonitor.parseUtilizationPercent(from: ["Device Utilization %": 30, "Tiler Utilization %": 82]) == 82,
+        "SystemGPUMonitor reads Tiler Utilization %"
+    )
+
+    // LoadProtectionController: recordInFlightStall immediately pauses at level 3.
+    var stallLP = LoadProtectionController()
+    let defaultPolicy = LoadProtectionPolicy()
+    stallLP.recordInFlightStall(elapsedMs: 65.0, at: 500.0, policy: defaultPolicy)
+    let stallDecision = stallLP.decision(at: 500.05, pacerDegraded: false, policy: defaultPolicy)
+    expect(stallDecision.level == 3 && stallDecision.pauseRendering, "in-flight stall immediately pauses overlay at level 3")
+
+    // Asymmetric EMA rises faster on spikes than it decays on drops.
+    var emaLP = LoadProtectionController()
+    emaLP.recordFrameCompletion(turnaroundMs: 10.0, at: 10.0, policy: defaultPolicy)
+    emaLP.recordFrameCompletion(turnaroundMs: 50.0, at: 10.05, policy: defaultPolicy)
+    let afterRise = emaLP.gpuTurnaroundEMA
+    expect(afterRise > 28.0, "asymmetric EMA rises faster on spikes (got \(afterRise))")
+    emaLP.recordFrameCompletion(turnaroundMs: 10.0, at: 10.10, policy: defaultPolicy)
+    let dropDelta = afterRise - emaLP.gpuTurnaroundEMA
+    let riseDelta = afterRise - 10.0
+    expect(dropDelta < riseDelta, "asymmetric EMA decays more gently than it rises")
+}
+
 testAppInfoVersion()
 testProxyURLs()
 testDrawPacer()
@@ -3488,6 +3752,7 @@ testClickButtonColorAndHoldFeatures()
 testClickShardSpreadAndLifetime()
 testPerformanceRefactorPipelinesAndMonitors()
 testRenderDecouplingAndLoadProtection()
+testCompactOverlayRegion()
 testSlowTrailGeneration()
 testGlobalColorOffset()
 testColorPresets()

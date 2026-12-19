@@ -7,7 +7,7 @@
 # Release signing uses the local self-signed identity "BA Click EX Signing"
 # (or first "Apple Development:" identity when absent; override with
 # BA_CLICK_EX_SIGN_IDENTITY) and the version from BA_CLICK_EX_VERSION
-# (default 3.1.1). DMGs are NOT notarized — self-signed/dev certificates cannot
+# (default 3.1.2). DMGs are NOT notarized — self-signed/dev certificates cannot
 # be notarized, so first launch shows the standard "unidentified developer"
 # prompt on other machines (right-click -> Open to bypass).
 #
@@ -20,7 +20,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 # Keep in sync with AppInfo.fallbackVersion. Feature group +0.1; bugfix / in-version iteration +0.0.1.
-VERSION="${BA_CLICK_EX_VERSION:-3.1.1}"
+VERSION="${BA_CLICK_EX_VERSION:-3.1.2}"
 SIGN_IDENTITY="${BA_CLICK_EX_SIGN_IDENTITY:-BA Click EX Signing}"
 # macOS 14 is the floor: the primary render driver is a CADisplayLink
 # (the macOS 13 Timer fallback stays in the code but is no longer a target).

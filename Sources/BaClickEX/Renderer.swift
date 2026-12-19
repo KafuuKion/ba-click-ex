@@ -203,6 +203,8 @@ final class Renderer: NSObject {
         var lastDrawableWaitMs: Double = 0
         var lastGPUMs: Double = 0
         var lastCompletedAt: Double = 0
+        var drawableWidth: Int = 0
+        var drawableHeight: Int = 0
         var sequence: UInt64 = 0
     }
 
@@ -326,24 +328,45 @@ final class Renderer: NSObject {
     /// True while a frame is queued for rendering or still executing on the GPU.
     private let inFlightLock = NSLock()
     private var _isFrameInFlight = false
+    private var _inFlightStartTime: Double = 0
+    private var _regionGeneration: UInt64 = 0
     var isFrameInFlight: Bool {
         inFlightLock.lock()
         defer { inFlightLock.unlock() }
         return _isFrameInFlight
     }
 
-    private func tryAcquireFrameSlot() -> Bool {
+    private func tryAcquireFrameSlot(at now: Double) -> UInt64? {
         inFlightLock.lock()
         defer { inFlightLock.unlock() }
-        guard !_isFrameInFlight else { return false }
+        guard !_isFrameInFlight else { return nil }
         _isFrameInFlight = true
-        return true
+        _inFlightStartTime = now
+        return _regionGeneration
     }
 
     private func setFrameInFlight(_ inFlight: Bool) {
         inFlightLock.lock()
         _isFrameInFlight = inFlight
+        if !inFlight {
+            _inFlightStartTime = 0
+        } else if _inFlightStartTime == 0 {
+            _inFlightStartTime = CACurrentMediaTime()
+        }
         inFlightLock.unlock()
+    }
+
+    func inFlightElapsedMs(now: Double) -> Double {
+        inFlightLock.lock()
+        defer { inFlightLock.unlock() }
+        guard _isFrameInFlight, _inFlightStartTime > 0 else { return 0 }
+        return max(0, (now - _inFlightStartTime) * 1000.0)
+    }
+
+    private func currentRegionGeneration() -> UInt64 {
+        inFlightLock.lock()
+        defer { inFlightLock.unlock() }
+        return _regionGeneration
     }
 
     private let metricsLock = NSLock()
@@ -359,13 +382,17 @@ final class Renderer: NSObject {
         turnaroundMs: Double,
         drawableWaitMs: Double,
         gpuMs: Double,
-        completedAt: Double
+        completedAt: Double,
+        drawableWidth: Int,
+        drawableHeight: Int
     ) {
         metricsLock.lock()
         frameMetrics.lastTurnaroundMs = turnaroundMs
         frameMetrics.lastDrawableWaitMs = drawableWaitMs
         frameMetrics.lastGPUMs = gpuMs
         frameMetrics.lastCompletedAt = completedAt
+        frameMetrics.drawableWidth = drawableWidth
+        frameMetrics.drawableHeight = drawableHeight
         frameMetrics.sequence &+= 1
         metricsLock.unlock()
     }
@@ -520,6 +547,25 @@ final class Renderer: NSObject {
     private(set) var settings: FXSettings
 
     private var viewportSize = SIMD2<Float>(1, 1)
+    /// Rectangle (overlay-local points) the current frame renders into.
+    private var renderRegion = OverlayRegion(x: 0, y: 0, width: 1, height: 1)
+    private var regionPlanner = OverlayRegionPlanner()
+    private var lastSubmittedRegion: OverlayRegion?
+    private var layerNeedsSync = true
+
+    /// Invalidates any pending layer-sync completion and resets the region
+    /// planner so the next visible frame re-synchronizes frame/visibility atomically.
+    func resetRegionState() {
+        inFlightLock.lock()
+        _regionGeneration &+= 1
+        inFlightLock.unlock()
+        renderQueue.async { [weak self] in
+            guard let self else { return }
+            self.regionPlanner.reset()
+            self.lastSubmittedRegion = nil
+            self.layerNeedsSync = true
+        }
+    }
 
     init?(
         device: MTLDevice,
@@ -790,22 +836,53 @@ final class Renderer: NSObject {
     /// Submits a frame asynchronously on `renderQueue` using `layer.nextDrawable()`,
     /// presenting inside `commandBuffer.addCompletedHandler` so WindowServer never
     /// blocks on unfinished GPU fences. Returns `false` if a frame is already in flight.
+    ///
+    /// The layer is resized/moved to a compact region around the live effects
+    /// (see `OverlayRegionPlanner`). Stationary frames use the fast non-transactional
+    /// `CAImageQueue` path; only frames whose geometry/visibility changed enable
+    /// `presentsWithTransaction` and commit `frame`/`isHidden`/`present()` atomically
+    /// on the main thread.
     @discardableResult
     func submitFrame(snapshot: RenderSnapshot, to layer: CAMetalLayer) -> Bool {
-        guard tryAcquireFrameSlot() else { return false }
         let dispatchTime = CACurrentMediaTime()
+        guard let generation = tryAcquireFrameSlot(at: dispatchTime) else { return false }
         renderQueue.async { [weak self] in
             guard let self else { return }
+            guard self.currentRegionGeneration() == generation else {
+                self.setFrameInFlight(false)
+                return
+            }
+            let prepared = self.prepareFrame(snapshot: snapshot)
+            let region = self.regionPlanner.plan(
+                contentMin: prepared.contentMin,
+                contentMax: prepared.contentMax,
+                screenSize: self.viewportSize,
+                compact: self.settings.overlayCompactRegionEnabled,
+                now: snapshot.now
+            )
+            let geometryChanged = self.layerNeedsSync || self.lastSubmittedRegion != region
+            if layer.presentsWithTransaction != geometryChanged {
+                layer.presentsWithTransaction = geometryChanged
+            }
+            let pixelSize = region.pixelSize(scale: self.backingScale)
+            if !layer.drawableSize.equalTo(pixelSize) {
+                layer.drawableSize = pixelSize
+            }
             let drawableStart = CACurrentMediaTime()
             guard let drawable = layer.nextDrawable() else {
                 self.setFrameInFlight(false)
                 return
             }
             let drawableWaitMs = max(0, (CACurrentMediaTime() - drawableStart) * 1000.0)
-            let committed = self.encodeFrame(
+            let committed = self.encodePreparedFrame(
+                prepared,
                 snapshot: snapshot,
+                region: region,
+                geometryChanged: geometryChanged,
+                generation: generation,
                 targetTexture: drawable.texture,
                 presentDrawable: drawable,
+                presentLayer: layer,
                 dispatchTime: dispatchTime,
                 drawableWaitMs: drawableWaitMs,
                 waitUntilCompleted: false
@@ -822,10 +899,16 @@ final class Renderer: NSObject {
         particleSystem.update(now: now)
         let snapshot = RenderSnapshot.capture(from: particleSystem, now: now, skipBloom: skipBloom)
         renderQueue.sync {
-            _ = encodeFrame(
+            let prepared = prepareFrame(snapshot: snapshot)
+            _ = encodePreparedFrame(
+                prepared,
                 snapshot: snapshot,
+                region: .full(viewportSize),
+                geometryChanged: false,
+                generation: 0,
                 targetTexture: targetTexture,
                 presentDrawable: nil,
+                presentLayer: nil,
                 dispatchTime: now,
                 drawableWaitMs: 0,
                 waitUntilCompleted: true
@@ -833,15 +916,25 @@ final class Renderer: NSObject {
         }
     }
 
-    @discardableResult
-    private func encodeFrame(
-        snapshot: RenderSnapshot,
-        targetTexture: MTLTexture,
-        presentDrawable: CAMetalDrawable?,
-        dispatchTime: Double,
-        drawableWaitMs: Double,
-        waitUntilCompleted: Bool
-    ) -> Bool {
+    /// Region the overlay layer would composite for the given content bounds
+    /// (exposed for tests/diagnostics; runs on the render queue).
+    func lastRenderRegion() -> OverlayRegion {
+        renderQueue.sync { renderRegion }
+    }
+
+    private struct PreparedFrame {
+        var hasContent: Bool
+        var clickEmitsBloom: Bool
+        var trailEmitsBloom: Bool
+        var hasBloomContent: Bool
+        var sampledGlow: Bool
+        var contentMin: SIMD2<Float>?
+        var contentMax: SIMD2<Float>?
+    }
+
+    /// Builds every vertex batch for the snapshot and measures the bounds of
+    /// everything that will be drawn (core geometry plus bloom halo).
+    private func prepareFrame(snapshot: RenderSnapshot) -> PreparedFrame {
         let now = snapshot.now
 
         stagingSlot = (stagingSlot + 1) & 1
@@ -893,8 +986,101 @@ final class Renderer: NSObject {
             }
         }
 
-        let bloomBounds = hasBloomContent
-            ? populateBloomBoundsAndQuadNDC(includeClick: clickEmitsBloom, includeTrail: trailEmitsBloom)
+        var prepared = PreparedFrame(
+            hasContent: hasContent,
+            clickEmitsBloom: clickEmitsBloom,
+            trailEmitsBloom: trailEmitsBloom,
+            hasBloomContent: hasBloomContent,
+            sampledGlow: sampledGlow,
+            contentMin: nil,
+            contentMax: nil
+        )
+        if hasContent {
+            let bounds = contentBounds(
+                bloomClick: hasBloomContent && clickEmitsBloom,
+                bloomTrail: hasBloomContent && trailEmitsBloom
+            )
+            prepared.contentMin = bounds?.min
+            prepared.contentMax = bounds?.max
+        }
+        return prepared
+    }
+
+    /// Bloom halo radius in points around bloom-emitting geometry.
+    private func bloomHaloMarginPt() -> Float {
+        let pointsPerBloomTexel = max(1.0 / Float(max(bloomResolutionScale, 0.01)), 1.0)
+        return Float(1 << min(bloomLevelCount, 10)) * 2.0 * pointsPerBloomTexel + 24.0
+    }
+
+    private func contentBounds(bloomClick: Bool, bloomTrail: Bool) -> (min: SIMD2<Float>, max: SIMD2<Float>)? {
+        var lo = SIMD2<Float>(repeating: .greatestFiniteMagnitude)
+        var hi = SIMD2<Float>(repeating: -.greatestFiniteMagnitude)
+        var found = false
+        @inline(__always) func add(_ x: Float, _ y: Float) {
+            let p = SIMD2(x, y)
+            lo = simd_min(lo, p)
+            hi = simd_max(hi, p)
+            found = true
+        }
+        for v in diskVertices { add(v.posUV.x, v.posUV.y) }
+        for v in ringVertices { add(v.a.x, v.a.y) }
+        for v in triangleVertices { add(v.posUV.x, v.posUV.y) }
+        for vertices in svgVertices.values { for v in vertices { add(v.posUV.x, v.posUV.y) } }
+        for batch in glyphBatches.values { for v in batch.vertices { add(v.posUV.x, v.posUV.y) } }
+        for v in trailVertices { add(v.posUV.x, v.posUV.y) }
+        guard found else { return nil }
+        // Antialiasing / subpixel safety margin for the core geometry.
+        lo -= SIMD2(repeating: 4)
+        hi += SIMD2(repeating: 4)
+
+        if bloomClick || bloomTrail {
+            var blo = SIMD2<Float>(repeating: .greatestFiniteMagnitude)
+            var bhi = SIMD2<Float>(repeating: -.greatestFiniteMagnitude)
+            var bloomFound = false
+            @inline(__always) func addBloom(_ x: Float, _ y: Float) {
+                let p = SIMD2(x, y)
+                blo = simd_min(blo, p)
+                bhi = simd_max(bhi, p)
+                bloomFound = true
+            }
+            if bloomClick {
+                for v in diskVertices { addBloom(v.posUV.x, v.posUV.y) }
+                for v in ringVertices { addBloom(v.a.x, v.a.y) }
+            }
+            if bloomTrail {
+                for v in trailVertices { addBloom(v.posUV.x, v.posUV.y) }
+            }
+            if bloomFound {
+                let halo = SIMD2<Float>(repeating: bloomHaloMarginPt())
+                lo = simd_min(lo, blo - halo)
+                hi = simd_max(hi, bhi + halo)
+            }
+        }
+        return (lo, hi)
+    }
+
+    @discardableResult
+    private func encodePreparedFrame(
+        _ prepared: PreparedFrame,
+        snapshot: RenderSnapshot,
+        region: OverlayRegion,
+        geometryChanged: Bool,
+        generation: UInt64,
+        targetTexture: MTLTexture,
+        presentDrawable: CAMetalDrawable?,
+        presentLayer: CAMetalLayer?,
+        dispatchTime: Double,
+        drawableWaitMs: Double,
+        waitUntilCompleted: Bool
+    ) -> Bool {
+        renderRegion = region
+        let hasContent = prepared.hasContent
+        let clickEmitsBloom = prepared.clickEmitsBloom
+        let trailEmitsBloom = prepared.trailEmitsBloom
+        let sampledGlow = prepared.sampledGlow
+
+        let bloomBounds = prepared.hasBloomContent
+            ? populateBloomBoundsAndQuadNDC(includeClick: clickEmitsBloom, includeTrail: trailEmitsBloom, region: region)
             : nil
 
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
@@ -905,14 +1091,14 @@ final class Renderer: NSObject {
         var finalBloomTexture: MTLTexture?
         // 1) MXFinalBloom-style multi-level bloom: 1 scene render pass + ROI-bounded compute encoder.
         if let bloomBounds,
-           ensureBloomTextures(),
+           ensureBloomTextures(region: region),
            let hdr = hdrSceneTexture,
            !bloomDownTextures.isEmpty {
             let levelSizes = bloomDownTextures.map { (width: $0.width, height: $0.height) }
             let rois = Renderer.computeBloomROIs(
                 minPt: bloomBounds.minPt,
                 maxPt: bloomBounds.maxPt,
-                viewportSize: viewportSize,
+                viewportSize: region.size,
                 levelSizes: levelSizes
             )
             if !rois.isEmpty {
@@ -996,11 +1182,18 @@ final class Renderer: NSObject {
 
         if let presentDrawable {
             let commitTime = CACurrentMediaTime()
+            let drawableWidth = targetTexture.width
+            let drawableHeight = targetTexture.height
             setFrameInFlight(true)
+            let layerFrame = CGRect(
+                x: CGFloat(region.x),
+                y: CGFloat(region.y),
+                width: CGFloat(region.width),
+                height: CGFloat(region.height)
+            )
+            lastSubmittedRegion = region
+            layerNeedsSync = false
             commandBuffer.addCompletedHandler { [weak self] cb in
-                if cb.status == .completed {
-                    presentDrawable.present()
-                }
                 let completedAt = CACurrentMediaTime()
                 let totalLatencyMs = max(0, (completedAt - dispatchTime) * 1000.0)
                 let gpuTurnaroundMs = max(0, (completedAt - commitTime) * 1000.0)
@@ -1014,9 +1207,38 @@ final class Renderer: NSObject {
                     turnaroundMs: max(totalLatencyMs, gpuTurnaroundMs),
                     drawableWaitMs: drawableWaitMs,
                     gpuMs: gpuMs,
-                    completedAt: completedAt
+                    completedAt: completedAt,
+                    drawableWidth: drawableWidth,
+                    drawableHeight: drawableHeight
                 )
-                self?.setFrameInFlight(false)
+                guard cb.status == .completed else {
+                    self?.renderQueue.async { [weak self] in
+                        self?.layerNeedsSync = true
+                    }
+                    self?.setFrameInFlight(false)
+                    return
+                }
+                guard geometryChanged, let presentLayer else {
+                    presentDrawable.present()
+                    self?.setFrameInFlight(false)
+                    return
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    if self.currentRegionGeneration() == generation {
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        if presentLayer.isHidden {
+                            presentLayer.isHidden = false
+                        }
+                        if !presentLayer.frame.equalTo(layerFrame) {
+                            presentLayer.frame = layerFrame
+                        }
+                        presentDrawable.present()
+                        CATransaction.commit()
+                    }
+                    self.setFrameInFlight(false)
+                }
             }
         }
         commandBuffer.commit()
@@ -1028,9 +1250,12 @@ final class Renderer: NSObject {
 
     private var bloomQuadNDC: [SIMD2<Float>] = [SIMD2<Float>](repeating: .zero, count: 6)
 
+    /// Bloom-emitter bounds (expanded by the halo) clipped to `region`, returned
+    /// in region-local points; also fills the region-NDC quad for the bloom add pass.
     private func populateBloomBoundsAndQuadNDC(
         includeClick: Bool,
-        includeTrail: Bool
+        includeTrail: Bool,
+        region: OverlayRegion
     ) -> (minPt: SIMD2<Float>, maxPt: SIMD2<Float>)? {
         var minX = Float.greatestFiniteMagnitude
         var minY = Float.greatestFiniteMagnitude
@@ -1053,22 +1278,21 @@ final class Renderer: NSObject {
         if includeTrail {
             for v in trailVertices { expand(v.posUV.x, v.posUV.y) }
         }
-        guard found, viewportSize.x > 0, viewportSize.y > 0 else { return nil }
+        guard found, region.width > 0, region.height > 0 else { return nil }
 
-        let bloomWidth = max(Int(sceneSize.width), 1)
-        let pointsPerBloomTexel = max(viewportSize.x / Float(bloomWidth), 1.0)
-        let haloMarginPt = Float(1 << min(bloomLevelCount + 1, 12)) * 2.5 * pointsPerBloomTexel + 32.0
+        let haloMarginPt = bloomHaloMarginPt()
 
-        minX = max(0, minX - haloMarginPt)
-        minY = max(0, minY - haloMarginPt)
-        maxX = min(viewportSize.x, maxX + haloMarginPt)
-        maxY = min(viewportSize.y, maxY + haloMarginPt)
+        // Region-local coordinates.
+        minX = max(0, minX - haloMarginPt - region.x)
+        minY = max(0, minY - haloMarginPt - region.y)
+        maxX = min(region.width, maxX + haloMarginPt - region.x)
+        maxY = min(region.height, maxY + haloMarginPt - region.y)
         guard maxX > minX, maxY > minY else { return nil }
 
-        let x0 = (minX / viewportSize.x) * 2.0 - 1.0
-        let x1 = (maxX / viewportSize.x) * 2.0 - 1.0
-        let y0 = (minY / viewportSize.y) * 2.0 - 1.0
-        let y1 = (maxY / viewportSize.y) * 2.0 - 1.0
+        let x0 = (minX / region.width) * 2.0 - 1.0
+        let x1 = (maxX / region.width) * 2.0 - 1.0
+        let y0 = (minY / region.height) * 2.0 - 1.0
+        let y1 = (maxY / region.height) * 2.0 - 1.0
 
         bloomQuadNDC[0] = SIMD2(x0, y0)
         bloomQuadNDC[1] = SIMD2(x1, y0)
@@ -1195,7 +1419,8 @@ final class Renderer: NSObject {
         let ringPipeline = sceneTarget ? sceneRingPipeline : self.ringPipeline
         let trailPipeline = sceneTarget ? sceneTrailPipeline : self.trailPipeline
 
-        encoder.setVertexBytes(&viewportSize, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+        var viewport = renderRegion.viewport
+        encoder.setVertexBytes(&viewport, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
 
         var diskEmission = BAEffect.disk.emission * (sceneTarget ? max(settings.clickBloomStrength, 0.0) : max(settings.clickBrightness, 1.0))
         encoder.setFragmentBytes(&diskEmission, length: MemoryLayout<Float>.size, index: 2)
@@ -2102,9 +2327,13 @@ final class Renderer: NSObject {
     }
 
     private func updateProjection(boundsSize: CGSize, backingScale: CGFloat) {
+        let clampedScale = max(backingScale, 1.0)
+        if !currentBoundsSize.equalTo(boundsSize) || abs(self.backingScale - clampedScale) > 0.001 {
+            layerNeedsSync = true
+        }
         currentBoundsSize = boundsSize
         viewportSize = SIMD2(Float(max(boundsSize.width, 1)), Float(max(boundsSize.height, 1)))
-        self.backingScale = max(backingScale, 1.0)
+        self.backingScale = clampedScale
 
         guard boundsSize.width > 0, boundsSize.height > 0 else { return }
 
@@ -2130,19 +2359,23 @@ final class Renderer: NSObject {
         bloomLevelCount = iterations
         bloomSampleScale = Float(0.5 + logIterations - iterationFloor)
 
-        let targetSize = CGSize(width: bloomWidth, height: bloomHeight)
-        if sceneSize != targetSize || bloomDownTextures.count != bloomLevelCount {
-            sceneSize = targetSize
+        // Bloom textures are sized per frame to the compact render region
+        // (see ensureBloomTextures(region:)); a level-count change reallocates there.
+        if bloomDownTextures.count != bloomLevelCount {
+            sceneSize = .zero
             hdrSceneTexture = nil
             bloomDownTextures.removeAll()
             bloomUpTextures.removeAll()
         }
     }
 
-    private func ensureBloomTextures() -> Bool {
-        let bloomWidth = Int(sceneSize.width)
-        let bloomHeight = Int(sceneSize.height)
-        guard bloomWidth > 0, bloomHeight > 0 else { return false }
+    /// Allocates (or reuses) the HDR scene + bloom pyramid sized to `region`
+    /// so clears, stores and compute passes only ever touch the compact area.
+    private func ensureBloomTextures(region: OverlayRegion) -> Bool {
+        let scale = Float(max(bloomResolutionScale, 0.01))
+        let bloomWidth = max(1, Int((region.width * scale).rounded(.up)))
+        let bloomHeight = max(1, Int((region.height * scale).rounded(.up)))
+        sceneSize = CGSize(width: bloomWidth, height: bloomHeight)
         let hdrWidth = max(1, bloomWidth * 2)
         let hdrHeight = max(1, bloomHeight * 2)
         let neededUp = max(0, bloomLevelCount - 1)

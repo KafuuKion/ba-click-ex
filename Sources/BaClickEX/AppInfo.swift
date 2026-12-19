@@ -41,7 +41,7 @@ enum AppInfo {
     static let latestReleaseAPI = URL(string: "https://api.github.com/repos/KafuuKion/ba-click-ex/releases/latest")!
 
     /// Keep in sync with `VERSION` in build.sh.
-    static let fallbackVersion = "3.1.1"
+    static let fallbackVersion = "3.1.2"
 
     /// Current running version. Bundled builds carry it in the Info.plist
     /// (written by build.sh); the raw binary falls back to the source default.

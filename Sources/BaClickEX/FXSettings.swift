@@ -121,6 +121,7 @@ struct FXSettings: Codable {
     static let defaultTypingColorEnd: String = ColorHex.defaultTypingEnd
     static let defaultTypingPalette: [WeightedColor] = []
     static let defaultOverlayCap4KEnabled: Bool = true
+    static let defaultOverlayCompactRegionEnabled: Bool = true
     static let defaultHighLoadProtectionEnabled: Bool = true
     static let defaultHighLoadThresholdMs: Float = 20.0
     static let highLoadThresholdMinMs: Float = 10.0
@@ -226,6 +227,9 @@ struct FXSettings: Codable {
     var typingBackoffRingOpacityDrop: Float = 0.5
 
     var overlayCap4KEnabled: Bool = defaultOverlayCap4KEnabled
+    /// Composite only a tight, quantized rectangle around live effects instead
+    /// of presenting a full-screen transparent surface every frame.
+    var overlayCompactRegionEnabled: Bool = defaultOverlayCompactRegionEnabled
     var highLoadProtectionEnabled: Bool = defaultHighLoadProtectionEnabled
     var highLoadThresholdMs: Float = defaultHighLoadThresholdMs
     var highLoadDisableBloom: Bool = defaultHighLoadDisableBloom
@@ -269,6 +273,7 @@ struct FXSettings: Codable {
         case overlayCap4KEnabled, highLoadProtectionEnabled, highLoadThresholdMs
         case highLoadDisableBloom, highLoadReduceParticles, highLoadThrottleFPS, highLoadPauseOverlay
         case highLoadHideOnWindowDrag
+        case overlayCompactRegionEnabled
     }
 
     init() {}
@@ -380,6 +385,7 @@ struct FXSettings: Codable {
         try c.apply(.highLoadThrottleFPS, to: &highLoadThrottleFPS)
         try c.apply(.highLoadPauseOverlay, to: &highLoadPauseOverlay)
         try c.apply(.highLoadHideOnWindowDrag, to: &highLoadHideOnWindowDrag)
+        try c.apply(.overlayCompactRegionEnabled, to: &overlayCompactRegionEnabled)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -479,6 +485,7 @@ struct FXSettings: Codable {
         try c.encode(highLoadThrottleFPS, forKey: .highLoadThrottleFPS)
         try c.encode(highLoadPauseOverlay, forKey: .highLoadPauseOverlay)
         try c.encode(highLoadHideOnWindowDrag, forKey: .highLoadHideOnWindowDrag)
+        try c.encode(overlayCompactRegionEnabled, forKey: .overlayCompactRegionEnabled)
     }
 
     static let knownKeys: Set<String> = Set(CodingKeys.allCases.map(\.rawValue)).union(ColorConfiguration.knownKeys)

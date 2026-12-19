@@ -3,9 +3,14 @@ import QuartzCore
 import CoreGraphics
 import simd
 
-/// Click-through transparent NSView backed directly by a triple-buffered
-/// `CAMetalLayer` so rendering and drawable acquisition run off the main thread.
+/// Click-through transparent layer-hosting NSView. Its root layer has no
+/// contents (WindowServer has nothing to blend there); the effects are drawn
+/// into a triple-buffered `CAMetalLayer` SUBLAYER that the renderer resizes and
+/// moves to a compact region around the live effects every frame, so each
+/// present only dirties that small rectangle instead of the whole display.
+/// Rendering and drawable acquisition run off the main thread.
 final class OverlayMetalView: NSView {
+    let hostLayer = CALayer()
     let metalLayer = CAMetalLayer()
     var onGeometryChange: ((CGSize, CGFloat) -> Void)?
     private var cap4KEnabled: Bool
@@ -14,18 +19,20 @@ final class OverlayMetalView: NSView {
     private var lastReportedScale: CGFloat = 0
 
     override var isOpaque: Bool { false }
-    override var wantsUpdateLayer: Bool { true }
-
-    override func makeBackingLayer() -> CALayer {
-        metalLayer
-    }
 
     init(frame: NSRect, device: MTLDevice, cap4K: Bool, defaultBackingScale: CGFloat) {
         self.cap4KEnabled = cap4K
         self.defaultBackingScale = max(1.0, defaultBackingScale)
         super.init(frame: frame)
+        // Layer-hosting: assign the layer BEFORE wantsLayer so AppKit never
+        // manages (or redraws) our sublayer tree.
+        hostLayer.isOpaque = false
+        hostLayer.backgroundColor = NSColor.clear.cgColor
+        hostLayer.masksToBounds = true
+        hostLayer.actions = ["sublayers": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        layer = hostLayer
         wantsLayer = true
-        layerContentsRedrawPolicy = .duringViewResize
+        autoresizingMask = [.width, .height]
 
         metalLayer.device = device
         metalLayer.pixelFormat = .bgra8Unorm
@@ -36,7 +43,18 @@ final class OverlayMetalView: NSView {
         // fence stalls and drawable-pool starvation on the render queue.
         metalLayer.maximumDrawableCount = 3
         metalLayer.displaySyncEnabled = true
+        // Only frames whose region/visibility changed enable
+        // `presentsWithTransaction` and commit frame/isHidden/present()
+        // atomically; stationary frames stay on fast CAImageQueue.
         metalLayer.presentsWithTransaction = false
+        metalLayer.isHidden = true
+        metalLayer.anchorPoint = .zero
+        metalLayer.frame = .zero
+        metalLayer.actions = [
+            "bounds": NSNull(), "position": NSNull(), "frame": NSNull(),
+            "contents": NSNull(), "hidden": NSNull(), "contentsScale": NSNull()
+        ]
+        hostLayer.addSublayer(metalLayer)
         updateDrawableSize(cap4K: cap4K)
     }
 
@@ -45,6 +63,9 @@ final class OverlayMetalView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// Resolves the effective points->pixels scale (4K cap applied against the
+    /// whole display) and reports it to the renderer. The drawable size itself
+    /// follows the compact render region and is set by the renderer.
     @discardableResult
     func updateDrawableSize(cap4K: Bool) -> (drawableSize: CGSize, effectiveScale: CGFloat) {
         cap4KEnabled = cap4K
@@ -59,10 +80,10 @@ final class OverlayMetalView: NSView {
             ? max(1.0, targetSize.width / size.width)
             : max(1.0, backingScale)
         if metalLayer.contentsScale != effectiveScale {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             metalLayer.contentsScale = effectiveScale
-        }
-        if !metalLayer.drawableSize.equalTo(targetSize) {
-            metalLayer.drawableSize = targetSize
+            CATransaction.commit()
         }
         if !lastReportedBounds.equalTo(size) || abs(lastReportedScale - effectiveScale) > 0.001 {
             lastReportedBounds = size
@@ -73,9 +94,17 @@ final class OverlayMetalView: NSView {
     }
 
     func reapplyTransparency() {
-        wantsLayer = true
+        hostLayer.isOpaque = false
+        hostLayer.backgroundColor = NSColor.clear.cgColor
         metalLayer.isOpaque = false
         metalLayer.backgroundColor = NSColor.clear.cgColor
+    }
+
+    func hideMetalLayer() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        metalLayer.isHidden = true
+        CATransaction.commit()
     }
 
     override func viewDidMoveToWindow() {
@@ -94,11 +123,6 @@ final class OverlayMetalView: NSView {
         super.setFrameSize(newSize)
         updateDrawableSize(cap4K: cap4KEnabled)
     }
-
-    override func updateLayer() {
-        super.updateLayer()
-        reapplyTransparency()
-    }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -108,12 +132,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// configuration, so each display carries its own.
     private final class Overlay {
         let window: NSWindow
+        /// Window content view: hosts the metal view plus the optional HUD label.
+        let container: NSView
         let view: OverlayMetalView
         let renderer: Renderer
         var screenFrame: NSRect
 
-        init(window: NSWindow, view: OverlayMetalView, renderer: Renderer, screenFrame: NSRect) {
+        init(window: NSWindow, container: NSView, view: OverlayMetalView, renderer: Renderer, screenFrame: NSRect) {
             self.window = window
+            self.container = container
             self.view = view
             self.renderer = renderer
             self.screenFrame = screenFrame
@@ -398,7 +425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             label.drawsBackground = false
             label.textColor = .white
             label.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .medium)
-            primaryOverlay.view.addSubview(label)
+            primaryOverlay.container.addSubview(label)
             statusLabel = label
         }
 
@@ -458,6 +485,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitor.onLeftMouseUp = { [weak self] in
             self?.windowDragDetector.endDrag()
         }
+        monitor.onLocalLeftMouseDown = { [weak self] point in
+            guard let self,
+                  self.effectsAllowed,
+                  !self.screenshotUIMonitor.isActive,
+                  !self.fullscreenHidden,
+                  self.cachedSettings.highLoadProtectionEnabled,
+                  self.cachedSettings.highLoadHideOnWindowDrag,
+                  let primaryHeight = self.primaryScreenHeight else { return }
+            self.windowDragDetector.beginPotentialDrag(
+                at: point,
+                primaryScreenHeight: primaryHeight,
+                overlayWindowNumbers: self.overlayWindowNumbers
+            )
+        }
+        monitor.onLocalLeftMouseDragged = { [weak self] point in
+            guard let self,
+                  self.effectsAllowed,
+                  self.cachedSettings.highLoadProtectionEnabled,
+                  self.cachedSettings.highLoadHideOnWindowDrag else { return }
+            self.windowDragDetector.pointerMoved(
+                to: point,
+                primaryScreenHeight: self.primaryScreenHeight,
+                overlayWindowNumbers: self.overlayWindowNumbers
+            )
+        }
         monitor.onRightMouseDown = { [weak self] point in
             guard let self, self.acceptsEffectInput, self.cachedSettings.rightClickEnabled else { return }
             self.wakeOverlaysForEffect()
@@ -479,6 +531,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                self.cachedSettings.highLoadHideOnWindowDrag {
                 self.windowDragDetector.pointerMoved(
                     to: NSEvent.mouseLocation,
+                    primaryScreenHeight: self.primaryScreenHeight,
                     overlayWindowNumbers: self.overlayWindowNumbers
                 )
             }
@@ -573,8 +626,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             renderer?.updateGeometry(boundsSize: size, backingScale: effectiveScale)
         }
         renderer.applySettings(cachedSettings)
-        panel.contentView = view
-        return Overlay(window: panel, view: view, renderer: renderer, screenFrame: frame)
+        let container = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        container.wantsLayer = true
+        container.layer?.isOpaque = false
+        container.layer?.backgroundColor = NSColor.clear.cgColor
+        container.addSubview(view)
+        panel.contentView = container
+        return Overlay(window: panel, container: container, view: view, renderer: renderer, screenFrame: frame)
     }
 
     private func applySettingsToRenderers() {
@@ -719,6 +777,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 overlay.window.alphaValue = 0
                 overlay.window.orderOut(nil)
                 overlay.window.setIsVisible(false)
+                overlay.view.hideMetalLayer()
+                overlay.renderer.resetRegionState()
                 overlay.renderer.particleSystem.resetHoldState()
                 overlay.renderer.particleSystem.clear()
             }
@@ -759,7 +819,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let label {
             label.removeFromSuperview()
             label.frame.origin.y = primaryOverlay.screenFrame.height - 50
-            primaryOverlay.view.addSubview(label)
+            primaryOverlay.container.addSubview(label)
         }
         if !shouldHideOverlays {
             overlays.forEach { $0.window.orderFrontRegardless() }
@@ -998,6 +1058,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         let policy = LoadProtectionPolicy.from(cachedSettings)
+        var maxInFlightMs: Double = 0
         for overlay in overlays {
             let metrics = overlay.renderer.latestFrameMetrics()
             let oid = ObjectIdentifier(overlay.renderer)
@@ -1012,6 +1073,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     )
                 }
             }
+            let elapsed = overlay.renderer.inFlightElapsedMs(now: now)
+            if elapsed > maxInFlightMs {
+                maxInFlightMs = elapsed
+            }
+        }
+        if policy.enabled && maxInFlightMs >= Double(policy.thresholdMs) * LoadProtectionController.severeMultiplier {
+            loadProtection.recordInFlightStall(elapsedMs: maxInFlightMs, at: now, policy: policy)
         }
 
         if effectsAllowed, lastOverlayDrawTime > 0 {
@@ -1093,11 +1161,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     clearedAll = false
                     continue
                 }
-                if overlay.renderer.submitFrame(snapshot: .empty(now: now), to: overlay.view.metalLayer) {
-                    hudCounters.draws += 1
-                } else {
-                    clearedAll = false
-                }
+                overlay.view.hideMetalLayer()
+                overlay.renderer.resetRegionState()
             }
             if clearedAll { screenDirty = false }
         }
@@ -1126,6 +1191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            cachedSettings.highLoadHideOnWindowDrag {
             windowDragDetector.pointerMoved(
                 to: NSEvent.mouseLocation,
+                primaryScreenHeight: primaryScreenHeight,
                 overlayWindowNumbers: overlayWindowNumbers
             )
         }
@@ -1270,7 +1336,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let primaryOverlay = overlays.first
         let primaryRenderer = primaryOverlay?.renderer
-        let drawableSize = primaryOverlay?.view.metalLayer.drawableSize ?? .zero
         let metrics = primaryRenderer?.latestFrameMetrics() ?? Renderer.FrameMetrics()
         let bloomState = primaryRenderer.map { $0.bloomEnabled ? "ON" : "OFF" } ?? "?"
         label.stringValue = String(
@@ -1286,8 +1351,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             gpuMonitor.latestUtilizationPercent,
             windowDragPaused ? 1 : 0,
             overlaysOrderedOut ? 0 : 1,
-            Int(drawableSize.width),
-            Int(drawableSize.height),
+            metrics.drawableWidth,
+            metrics.drawableHeight,
             drawAgeText,
             bloomState,
             primaryRenderer?.particleSystem.trail.count ?? 0

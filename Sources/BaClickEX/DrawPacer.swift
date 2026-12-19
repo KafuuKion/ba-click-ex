@@ -137,14 +137,16 @@ struct LoadProtectionController {
     var level: Int { max(frameLevel, gpuLevel) }
 
     static let emaAlpha: Double = 0.3
+    static let emaRiseAlpha: Double = 0.5
     static let gpuEmaAlpha: Double = 0.35
+    static let gpuEmaRiseAlpha: Double = 0.5
     static let idleResetGap: Double = 1.5
     static let gpuStaleGap: Double = 2.5
     static let recoverSamples: Int = 3
     static let initialPauseDuration: Double = 0.6
     static let maxPauseDuration: Double = 2.0
     static let moderateMultiplier: Double = 1.4
-    static let severeMultiplier: Double = 2.75
+    static let severeMultiplier: Double = 2.2
     static let spikeMultiplier: Double = 5.0
     static let mildRecoverFactor: Double = 0.65
     static let moderateRecoverFactor: Double = 1.0
@@ -212,14 +214,17 @@ struct LoadProtectionController {
                 pausedUntil = 0
             }
         } else {
-            gpuTurnaroundEMA = lastSampleAt == 0
-                ? sample
-                : gpuTurnaroundEMA * (1 - Self.emaAlpha) + sample * Self.emaAlpha
+            if lastSampleAt == 0 {
+                gpuTurnaroundEMA = sample
+            } else {
+                let alpha = sample > gpuTurnaroundEMA ? Self.emaRiseAlpha : Self.emaAlpha
+                gpuTurnaroundEMA = gpuTurnaroundEMA * (1 - alpha) + sample * alpha
+            }
         }
         lastTurnaroundMs = sample
         lastSampleAt = now
 
-        if gpuTurnaroundEMA >= threshold * Self.severeMultiplier {
+        if gpuTurnaroundEMA >= threshold * Self.severeMultiplier && sample >= threshold * Self.severeMultiplier {
             severeStreak += 1
         } else {
             severeStreak = 0
@@ -273,6 +278,27 @@ struct LoadProtectionController {
         }
     }
 
+    mutating func recordInFlightStall(
+        elapsedMs: Double,
+        at now: Double,
+        policy: LoadProtectionPolicy
+    ) {
+        guard policy.enabled else {
+            reset()
+            return
+        }
+        let sample = elapsedMs.isFinite ? max(0, elapsedMs) : 0
+        lastTurnaroundMs = sample
+        gpuTurnaroundEMA = max(gpuTurnaroundEMA, sample)
+        lastSampleAt = now
+        frameLevel = 3
+        recoverStreak = 0
+        if policy.pauseOverlay {
+            pausedUntil = max(pausedUntil, now + pauseDuration)
+            pauseDuration = min(pauseDuration * 1.5, Self.maxPauseDuration)
+        }
+    }
+
     mutating func recordSystemGPUUtilization(
         _ percent: Int,
         at now: Double,
@@ -286,16 +312,17 @@ struct LoadProtectionController {
         if lastGPUSampleAt > 0 && now - lastGPUSampleAt >= 2.0 {
             gpuUtilizationEMA = sample
             gpuSevereStreak = 0
+        } else if lastGPUSampleAt == 0 {
+            gpuUtilizationEMA = sample
         } else {
-            gpuUtilizationEMA = lastGPUSampleAt == 0
-                ? sample
-                : gpuUtilizationEMA * (1 - Self.gpuEmaAlpha) + sample * Self.gpuEmaAlpha
+            let alpha = sample > gpuUtilizationEMA ? Self.gpuEmaRiseAlpha : Self.gpuEmaAlpha
+            gpuUtilizationEMA = gpuUtilizationEMA * (1 - alpha) + sample * alpha
         }
         lastGPUUtilization = Int(sample)
         lastGPUSampleAt = now
 
         let t = Self.gpuThresholds(for: Double(policy.thresholdMs))
-        if gpuUtilizationEMA >= t.severe {
+        if gpuUtilizationEMA >= t.severe && sample >= t.severe {
             gpuSevereStreak += 1
             if gpuSevereStreak >= 2 || sample >= 95 {
                 gpuLevel = 3

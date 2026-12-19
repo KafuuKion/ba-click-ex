@@ -6,6 +6,27 @@ All notable changes to **BA Click EX** — the native macOS (Swift + Metal) vers
 
 ## [Unreleased]
 
+## [3.1.2] - 2026-12-19
+
+### Added / 新增
+- **紧凑合成区域（`overlayCompactRegionEnabled`，默认开启）**：
+  - 叠加层 `NSPanel` 保持全屏固定不动，改为使用空根图层 + `CAMetalLayer` 子图层，仅在当前特效周围的小矩形内绘制与提交，大幅减少 WindowServer 整屏透明合成开销与显存占用（内建屏实测 `IOSurface` 从 `88.7M` 降至 `36.5M`）。
+  - 引入粗粒度尺寸分桶（`256..3072pt`）、`96pt` 留白与 `2.5s` 缩回滞回，避免 `IOSurface` / Bloom 纹理频繁重分配抖动；同步收紧 Bloom 光晕留白半径。
+  - 按需启用 `presentsWithTransaction`：静止帧保持无锁 `CAImageQueue` 快路径，仅几何/可见性变化帧在主线程原子提交 `frame`/`isHidden`/`present()`，并用代际号防止过期帧覆盖隐藏状态。
+  - 空闲或隐藏时直接隐藏子图层并重置区域状态，省去多余空清屏 Pass 并消除唤醒闪旧帧；HUD 改从 `FrameMetrics` 线程安全读取 `drawableWidth`/`drawableHeight`。
+
+### Changed / 增强
+- **高负载与窗口拖拽保护可靠性**：
+  - `WindowDragDetector` 探测队列提升至 `.userInitiated`，窗口层放宽至 `0..<100`，补充应用自身设置窗口的本地鼠标事件监听，支持漏掉 `leftMouseDown` 后的延迟建基线、连续限频探测，并用当前光标落点覆盖快拖过起点的场景。
+  - `LoadProtectionController` 增加上升更快的非对称 EMA、`severeMultiplier` 收紧至 `2.2`、新增在途卡死帧检测（`recordInFlightStall`）；修复衰减期健康帧误续期 `severeStreak`/`gpuSevereStreak` 的问题。
+  - `SystemGPUMonitor` 补充采集 `Tiler Utilization %`。
+
+### Fixed / 修复
+- **Firefox 多行网页输入框光标定位（如 Gemini 网页版）**：
+  - 修正 `resolveRangeBasedCaret` 未校验相邻字符纵向对齐导致采信滞后字符边界的问题，并对 Firefox 优先使用实时 `nsCaret`。
+  - 识别并归一化 Gecko 多行重排时向上异常拉长的光标矩形（保留准确底边 `maxY` 并按真实字符高度还原），解决约高 2 行与自适应尺寸异常放大问题。
+  - 新增零轮询 `FirefoxCaretCache` 记录刚性垂直偏移与最近有效位置，消除连续输入中随机跳回高 2 行与极偶尔跳回输入框左上角的现象，并拦截 `AXValue` 短暂读空且 `location > 0` 时的误回退。
+
 ## [3.1.1] - 2026-12-18
 
 ### Fixed / 修复

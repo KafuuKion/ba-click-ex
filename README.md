@@ -10,7 +10,7 @@
 
 <p align="center">原生 macOS（Swift + Metal）<strong>蔚蓝档案（Blue Archive）</strong> 鼠标点击特效、指针尾迹与打字按键特效悬浮层。</p>
 
-> 基于 [HarryHello/ba-click-mac](https://github.com/HarryHello/ba-click-mac) 二次开发 · 当前版本：**v3.1.1** · [与上游对比](https://github.com/HarryHello/ba-click-mac/compare/main...KafuuKion:ba-click-ex:main)
+> 基于 [HarryHello/ba-click-mac](https://github.com/HarryHello/ba-click-mac) 二次开发 · 当前版本：**v3.1.2** · [与上游对比](https://github.com/HarryHello/ba-click-mac/compare/main...KafuuKion:ba-click-ex:main)
 
 ---
 

@@ -178,12 +178,12 @@ enum ShaderSource {
 
     vertex TexturedVertexOut textured_vertex(
         const device TexturedVertex *vertices [[buffer(0)]],
-        constant float2 &viewportSize [[buffer(1)]],
+        constant float4 &viewport [[buffer(1)]], // xy = region origin, zw = region size (points)
         uint vid [[vertex_id]]
     ) {
         TexturedVertex v = vertices[vid];
         TexturedVertexOut out;
-        float2 ndc = v.posUV.xy / viewportSize * 2.0 - 1.0;
+        float2 ndc = (v.posUV.xy - viewport.xy) / viewport.zw * 2.0 - 1.0;
         out.position = float4(ndc, 0.0, 1.0);
         out.uv = v.posUV.zw;
         out.color = v.colorAlpha.rgb;
@@ -193,12 +193,12 @@ enum ShaderSource {
 
     vertex RingVertexOut ring_vertex(
         const device RingVertex *vertices [[buffer(0)]],
-        constant float2 &viewportSize [[buffer(1)]],
+        constant float4 &viewport [[buffer(1)]], // xy = region origin, zw = region size (points)
         uint vid [[vertex_id]]
     ) {
         RingVertex v = vertices[vid];
         RingVertexOut out;
-        float2 ndc = v.a.xy / viewportSize * 2.0 - 1.0;
+        float2 ndc = (v.a.xy - viewport.xy) / viewport.zw * 2.0 - 1.0;
         out.position = float4(ndc, 0.0, 1.0);
         out.localPos = v.a.zw;
         out.ringParams = v.b;

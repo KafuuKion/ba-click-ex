@@ -23,8 +23,13 @@ final class MouseMonitor {
     var onMouseDrag: (() -> Void)?
     /// Plain mouse move, no button (wake signal while idle when "always visible").
     var onMouseMove: (() -> Void)?
+    /// Left press/drag inside BA Click EX's OWN windows (settings panel). Global
+    /// monitors never see these, so window-drag yield uses a local monitor.
+    var onLocalLeftMouseDown: ((NSPoint) -> Void)?
+    var onLocalLeftMouseDragged: ((NSPoint) -> Void)?
 
     private var clickMonitor: Any?
+    private var localMonitor: Any?
     private var motionMonitor: Any?
     private(set) var currentMotionWakeMode: MotionWakeMode = .off
 
@@ -51,6 +56,25 @@ final class MouseMonitor {
                 default:
                     break
                 }
+            }
+        }
+        if localMonitor == nil {
+            localMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged]
+            ) { [weak self] event in
+                guard let self else { return event }
+                let point = NSEvent.mouseLocation
+                switch event.type {
+                case .leftMouseDown:
+                    self.onLocalLeftMouseDown?(point)
+                case .leftMouseUp:
+                    self.onLeftMouseUp?()
+                case .leftMouseDragged:
+                    self.onLocalLeftMouseDragged?(point)
+                default:
+                    break
+                }
+                return event
             }
         }
         setMotionWakeMode(motionWakeMode)
@@ -91,6 +115,10 @@ final class MouseMonitor {
         if let clickMonitor {
             NSEvent.removeMonitor(clickMonitor)
             self.clickMonitor = nil
+        }
+        if let localMonitor {
+            NSEvent.removeMonitor(localMonitor)
+            self.localMonitor = nil
         }
         setMotionWakeMode(.off)
     }

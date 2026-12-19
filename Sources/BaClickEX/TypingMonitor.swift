@@ -555,6 +555,89 @@ enum CaretLocator {
         return zeroRect
     }
 
+    /// Firefox/Gecko can return a thin caret rect (`width <= 4`) whose `maxY`
+    /// tracks the real live caret baseline while `minY` is stretched far upward
+    /// (e.g. `height = 115.5` vs actual glyph `height = 21.5`). Re-anchors the
+    /// caret rect to its bottom edge `maxY` using the character height.
+    static func normalizedStretchedCaretRect(
+        _ caretRect: CGRect,
+        referenceCharHeight: CGFloat?
+    ) -> CGRect {
+        guard isFiniteRect(caretRect),
+              caretRect.width <= 4,
+              let refH = referenceCharHeight,
+              refH.isFinite,
+              refH >= 4,
+              refH <= 120,
+              caretRect.height > refH * 1.6 else {
+            return caretRect
+        }
+        return CGRect(
+            x: caretRect.minX,
+            y: caretRect.maxY - refH,
+            width: caretRect.width,
+            height: refH
+        )
+    }
+
+    private static func referenceCharRect(on element: AXUIElement, near location: Int) -> CGRect? {
+        var seen: Set<Int> = []
+        let candidates = [location > 0 ? location - 1 : nil, location, location + 1, 0].compactMap { $0 }
+        for idx in candidates where seen.insert(idx).inserted {
+            if let rect = boundsForRange(element, CFRange(location: idx, length: 1)),
+               rect.width > 0,
+               rect.width <= 200,
+               rect.height >= 4,
+               rect.height <= 120 {
+                return rect
+            }
+        }
+        return nil
+    }
+
+    private static func markerReferenceCharRect(
+        target: AXUIElement,
+        startMarker: CFTypeRef?,
+        owner: AXUIElement?,
+        mapWebRect: (CGRect) -> CGRect
+    ) -> CGRect? {
+        if let startMarker {
+            for (attr, forward) in [
+                ("AXPreviousTextMarkerForTextMarker" as CFString, false),
+                ("AXNextTextMarkerForTextMarker" as CFString, true)
+            ] {
+                if let step = parameterizedAttribute(target, attr, startMarker),
+                   let stepRange = forward
+                    ? makeMarkerRange(from: startMarker, to: step, on: target)
+                    : makeMarkerRange(from: step, to: startMarker, on: target),
+                   let raw = boundsForTextMarkerRange(target, stepRange) {
+                    let mapped = mapWebRect(raw)
+                    if mapped.width > 0, mapped.width <= 200, mapped.height >= 4, mapped.height <= 120 {
+                        return mapped
+                    }
+                }
+            }
+        }
+        if let owner, let frame = frameAttribute(owner).map(mapWebRect),
+           frame.height >= 4, frame.height <= 36 {
+            return frame
+        }
+        return nil
+    }
+
+    static func isNeighborCharRectVerticallyCompatible(
+        charRect: CGRect,
+        zeroRect: CGRect,
+        allowAppKitShift: Bool
+    ) -> Bool {
+        let dy = charRect.minY - zeroRect.minY
+        let sameLine = abs(dy) <= max(6, zeroRect.height * 0.35)
+        if sameLine { return true }
+        guard allowAppKitShift else { return false }
+        return abs(dy - zeroRect.height) <= max(4, zeroRect.height * 0.25)
+            && abs(charRect.height - zeroRect.height) <= max(4, zeroRect.height * 0.25)
+    }
+
     static func isZoomedFramePair(source: CGRect, target: CGRect) -> Bool {
         guard source.width >= 32,
               source.height >= 32,
@@ -753,6 +836,102 @@ enum CaretLocator {
         var pair: (source: CGRect, target: CGRect)?
     }
 
+    /// Lightweight per-session cache for Firefox/Gecko multi-line editors where
+    /// cached character bounds can lag behind layout reflows by a rigid vertical
+    /// offset relative to the live `nsCaret` rect. Zero polling, O(1).
+    struct FirefoxCaretCache {
+        static let maxAge: TimeInterval = 3.0
+
+        var pid: pid_t = 0
+        var timestamp: TimeInterval = 0
+        var offsetY: CGFloat = 0
+        var lastLiveRect: CGRect = .zero
+        var lastLocation: Int = 0
+
+        mutating func recordLive(
+            pid: pid_t,
+            liveRect: CGRect,
+            staleCharMinY: CGFloat?,
+            location: Int,
+            now: TimeInterval
+        ) {
+            let sameSession = self.pid == pid && (now - timestamp) < Self.maxAge
+            self.pid = pid
+            self.timestamp = now
+            self.lastLiveRect = liveRect
+            self.lastLocation = location
+            if let staleY = staleCharMinY {
+                let delta = liveRect.minY - staleY
+                if abs(delta) >= 6 && abs(delta) <= 240 {
+                    offsetY = delta
+                } else if abs(delta) < 6 {
+                    offsetY = 0
+                }
+            } else if !sameSession {
+                offsetY = 0
+            }
+        }
+
+        func adjustedFallbackRect(_ rect: CGRect, pid: pid_t, now: TimeInterval) -> CGRect {
+            guard self.pid == pid,
+                  (now - timestamp) < Self.maxAge,
+                  abs(offsetY) >= 6,
+                  lastLiveRect != .zero else {
+                return rect
+            }
+            let sameBandTolerance = max(8, lastLiveRect.height * 0.4)
+            if abs(rect.minY - lastLiveRect.minY) <= sameBandTolerance {
+                return rect
+            }
+            let shifted = rect.offsetBy(dx: 0, dy: offsetY)
+            let wrapTolerance = max(48, lastLiveRect.height * 2.2)
+            guard abs(shifted.minY - lastLiveRect.minY) <= wrapTolerance else {
+                return rect
+            }
+            return shifted
+        }
+
+        func isTransientStaleZeroJump(
+            _ rect: CGRect,
+            pid: pid_t,
+            location: Int,
+            now: TimeInterval
+        ) -> Bool {
+            guard self.pid == pid,
+                  (now - timestamp) < 1.5,
+                  abs(offsetY) >= 16,
+                  lastLiveRect != .zero,
+                  abs(location - lastLocation) <= 3 else {
+                return false
+            }
+            return abs(rect.minY - lastLiveRect.minY) > 12
+                && abs((rect.minY + offsetY) - lastLiveRect.minY) <= 12
+        }
+
+        func shouldRejectTopLeftGlitch(
+            candidateAXRect: CGRect,
+            editableFrame: CGRect?,
+            pid: pid_t,
+            location: Int?,
+            now: TimeInterval
+        ) -> Bool {
+            guard self.pid == pid,
+                  (now - timestamp) < 0.6,
+                  lastLiveRect != .zero,
+                  location.map({ $0 > 0 }) ?? false,
+                  let frame = editableFrame,
+                  isFiniteRect(frame),
+                  frame != .zero else {
+                return false
+            }
+            let nearTopLeft = abs(candidateAXRect.minX - frame.minX) <= 28
+                && abs(candidateAXRect.minY - frame.minY) <= 28
+            let lastWasFar = (lastLiveRect.minX - frame.minX) > 40
+                || abs(lastLiveRect.minY - frame.minY) > 36
+            return nearTopLeft && lastWasFar
+        }
+    }
+
     static func isCaretRect(_ rect: CGRect, withinEditableFrame editableFrame: CGRect?) -> Bool {
         guard let editableFrame,
               isFiniteRect(editableFrame),
@@ -773,12 +952,15 @@ enum CaretLocator {
         primaryScreenHeight: CGFloat,
         screenFrames: [NSRect],
         axActivationCache: inout AXActivationCache,
-        cachedZoomFrames: inout CachedZoomFrames
+        cachedZoomFrames: inout CachedZoomFrames,
+        firefoxCaretCache: inout FirefoxCaretCache
     ) -> CaretAnchor? {
         guard AXIsProcessTrusted(),
               !IsSecureEventInputEnabled() else {
             return nil
         }
+
+        let now = CACurrentMediaTime()
 
         activateAccessibilityIfNeeded(
             pid: pid,
@@ -806,10 +988,14 @@ enum CaretLocator {
                let anchor = resolveRangeBasedCaret(
                    focused: focused,
                    editableEl: focused,
+                   pid: pid,
+                   kind: kind,
                    range: range,
+                   now: now,
                    primaryScreenHeight: primaryScreenHeight,
                    screenFrames: screenFrames,
-                   mapWebRect: { $0 }
+                   mapWebRect: { $0 },
+                   firefoxCaretCache: &firefoxCaretCache
                ) {
                 return anchor
             }
@@ -856,10 +1042,14 @@ enum CaretLocator {
            let anchor = resolveRangeBasedCaret(
                focused: focused,
                editableEl: editableEl,
+               pid: pid,
+               kind: kind,
                range: range,
+               now: now,
                primaryScreenHeight: primaryScreenHeight,
                screenFrames: screenFrames,
-               mapWebRect: mapWebRect
+               mapWebRect: mapWebRect,
+               firefoxCaretCache: &firefoxCaretCache
            ) {
             return anchor
         }
@@ -873,13 +1063,74 @@ enum CaretLocator {
 
             if markerValid {
                 let rawMarkerRect = boundsForTextMarkerRange(target, mr).map(mapWebRect)
-                if let rect = rawMarkerRect,
-                   let anchor = validatedCaret(
-                       fromAXRect: rect,
-                       primaryScreenHeight: primaryScreenHeight,
-                       screenFrames: screenFrames
-                   ) {
-                    return anchor
+                if var rect = rawMarkerRect {
+                    if kind == .firefox, rect.height >= 4 {
+                        let loc = max(0, selectedRange?.location ?? 0)
+                        if rect.width <= 4 && rect.height > 36 {
+                            let refRect = markerReferenceCharRect(
+                                target: target,
+                                startMarker: start,
+                                owner: resolved.owner,
+                                mapWebRect: mapWebRect
+                            )
+                            rect = normalizedStretchedCaretRect(rect, referenceCharHeight: refRect?.height)
+                            if let anchor = validatedCaret(
+                                fromAXRect: rect,
+                                primaryScreenHeight: primaryScreenHeight,
+                                screenFrames: screenFrames
+                            ) {
+                                firefoxCaretCache.recordLive(
+                                    pid: pid,
+                                    liveRect: rect,
+                                    staleCharMinY: refRect?.minY,
+                                    location: loc,
+                                    now: now
+                                )
+                                return anchor
+                            }
+                        } else if rect.width < 0.9 || firefoxCaretCache.isTransientStaleZeroJump(rect, pid: pid, location: loc, now: now) {
+                            rect = firefoxCaretCache.adjustedFallbackRect(rect, pid: pid, now: now)
+                            if let anchor = validatedCaret(
+                                fromAXRect: rect,
+                                primaryScreenHeight: primaryScreenHeight,
+                                screenFrames: screenFrames
+                            ) {
+                                return anchor
+                            }
+                        } else {
+                            let refY: CGFloat?
+                            if firefoxCaretCache.pid == pid && abs(firefoxCaretCache.offsetY) >= 6 {
+                                refY = markerReferenceCharRect(
+                                    target: target,
+                                    startMarker: start,
+                                    owner: resolved.owner,
+                                    mapWebRect: mapWebRect
+                                )?.minY
+                            } else {
+                                refY = nil
+                            }
+                            if let anchor = validatedCaret(
+                                fromAXRect: rect,
+                                primaryScreenHeight: primaryScreenHeight,
+                                screenFrames: screenFrames
+                            ) {
+                                firefoxCaretCache.recordLive(
+                                    pid: pid,
+                                    liveRect: rect,
+                                    staleCharMinY: refY,
+                                    location: loc,
+                                    now: now
+                                )
+                                return anchor
+                            }
+                        }
+                    } else if let anchor = validatedCaret(
+                        fromAXRect: rect,
+                        primaryScreenHeight: primaryScreenHeight,
+                        screenFrames: screenFrames
+                    ) {
+                        return anchor
+                    }
                 }
 
                 var collapsedMappedRect: CGRect?
@@ -889,8 +1140,11 @@ enum CaretLocator {
                        let rect = boundsForTextMarkerRange(target, collapsed) {
                         let mapped = mapWebRect(rect)
                         collapsedMappedRect = mapped
+                        let adjusted = kind == .firefox
+                            ? firefoxCaretCache.adjustedFallbackRect(mapped, pid: pid, now: now)
+                            : mapped
                         if let anchor = validatedCaret(
-                            fromAXRect: mapped,
+                            fromAXRect: adjusted,
                             primaryScreenHeight: primaryScreenHeight,
                             screenFrames: screenFrames
                         ) {
@@ -907,21 +1161,29 @@ enum CaretLocator {
                         editableEl: editableEl,
                         editableFrame: mappedEditableFrame,
                         startMarker: startMarker,
+                        pid: pid,
+                        kind: kind,
+                        now: now,
                         forward: false,
                         edge: .trailing,
                         primaryScreenHeight: primaryScreenHeight,
                         screenFrames: screenFrames,
-                        mapWebRect: mapWebRect
+                        mapWebRect: mapWebRect,
+                        firefoxCaretCache: firefoxCaretCache
                     ) ?? markerStepCaret(
                         target: target,
                         editableEl: editableEl,
                         editableFrame: mappedEditableFrame,
                         startMarker: startMarker,
+                        pid: pid,
+                        kind: kind,
+                        now: now,
                         forward: true,
                         edge: .leading,
                         primaryScreenHeight: primaryScreenHeight,
                         screenFrames: screenFrames,
-                        mapWebRect: mapWebRect
+                        mapWebRect: mapWebRect,
+                        firefoxCaretCache: firefoxCaretCache
                     ) {
                         return anchor
                     }
@@ -934,6 +1196,21 @@ enum CaretLocator {
                             primaryScreenHeight: primaryScreenHeight,
                             screenFrames: screenFrames
                         ) {
+                            if kind == .firefox,
+                               firefoxCaretCache.shouldRejectTopLeftGlitch(
+                                   candidateAXRect: CGRect(origin: mappedRect.origin, size: CGSize(width: 1, height: anchor.height)),
+                                   editableFrame: mappedEditableFrame,
+                                   pid: pid,
+                                   location: selectedRange?.location,
+                                   now: now
+                               ),
+                               let cached = validatedCaret(
+                                   fromAXRect: firefoxCaretCache.lastLiveRect,
+                                   primaryScreenHeight: primaryScreenHeight,
+                                   screenFrames: screenFrames
+                               ) {
+                                return cached
+                            }
                             return anchor
                         }
                     }
@@ -950,6 +1227,21 @@ enum CaretLocator {
                             primaryScreenHeight: primaryScreenHeight,
                             screenFrames: screenFrames
                         ) {
+                            if kind == .firefox,
+                               firefoxCaretCache.shouldRejectTopLeftGlitch(
+                                   candidateAXRect: CGRect(x: blockRect.minX, y: blockRect.minY, width: 1, height: blockRect.height),
+                                   editableFrame: mappedEditableFrame,
+                                   pid: pid,
+                                   location: selectedRange?.location,
+                                   now: now
+                               ),
+                               let cached = validatedCaret(
+                                   fromAXRect: firefoxCaretCache.lastLiveRect,
+                                   primaryScreenHeight: primaryScreenHeight,
+                                   screenFrames: screenFrames
+                               ) {
+                                return cached
+                            }
                             return anchor
                         }
                     }
@@ -961,6 +1253,21 @@ enum CaretLocator {
                         primaryScreenHeight: primaryScreenHeight,
                         screenFrames: screenFrames
                     ) {
+                        if kind == .firefox,
+                           firefoxCaretCache.shouldRejectTopLeftGlitch(
+                               candidateAXRect: CGRect(origin: mappedRect.origin, size: CGSize(width: 1, height: anchor.height)),
+                               editableFrame: mappedEditableFrame,
+                               pid: pid,
+                               location: selectedRange?.location,
+                               now: now
+                           ),
+                           let cached = validatedCaret(
+                               fromAXRect: firefoxCaretCache.lastLiveRect,
+                               primaryScreenHeight: primaryScreenHeight,
+                               screenFrames: screenFrames
+                           ) {
+                            return cached
+                        }
                         return anchor
                     }
                 }
@@ -997,6 +1304,22 @@ enum CaretLocator {
             let ignorable = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{200B}\u{FEFF}"))
             let isPlaceholderOrEmpty = (placeholder != nil && rawText == placeholder)
                 || rawText.trimmingCharacters(in: ignorable).isEmpty
+            // Guard against transient empty AXValue reads mid-DOM-swap when the
+            // caret location is clearly past the start of the input.
+            if isPlaceholderOrEmpty, let range = selectedRange, range.location > 0 {
+                if kind == .firefox,
+                   firefoxCaretCache.pid == pid,
+                   (now - firefoxCaretCache.timestamp) < 0.6,
+                   firefoxCaretCache.lastLiveRect != .zero,
+                   let cached = validatedCaret(
+                       fromAXRect: firefoxCaretCache.lastLiveRect,
+                       primaryScreenHeight: primaryScreenHeight,
+                       screenFrames: screenFrames
+                   ) {
+                    return cached
+                }
+                return nil
+            }
             let loc = isPlaceholderOrEmpty ? 0 : max(0, selectedRange?.location ?? 0)
             if isPlaceholderOrEmpty || (selectedRange != nil && loc <= 64) {
                 let frame = attributeWithFallback(primary: editableEl, fallback: focused, read: frameAttribute).map(mapWebRect)
@@ -1007,6 +1330,28 @@ enum CaretLocator {
                     primaryScreenHeight: primaryScreenHeight,
                     screenFrames: screenFrames
                 ) {
+                    if kind == .firefox {
+                        let candidateAX = CGRect(
+                            x: anchor.point.x,
+                            y: (primaryScreenHeight - anchor.point.y) - anchor.height * 0.5,
+                            width: 1,
+                            height: anchor.height
+                        )
+                        if firefoxCaretCache.shouldRejectTopLeftGlitch(
+                            candidateAXRect: candidateAX,
+                            editableFrame: frame,
+                            pid: pid,
+                            location: selectedRange?.location,
+                            now: now
+                        ),
+                        let cached = validatedCaret(
+                            fromAXRect: firefoxCaretCache.lastLiveRect,
+                            primaryScreenHeight: primaryScreenHeight,
+                            screenFrames: screenFrames
+                        ) {
+                            return cached
+                        }
+                    }
                     return anchor
                 }
             }
@@ -1059,11 +1404,15 @@ enum CaretLocator {
         editableEl: AXUIElement,
         editableFrame: CGRect?,
         startMarker: CFTypeRef,
+        pid: pid_t,
+        kind: TypingAppKind,
+        now: TimeInterval,
         forward: Bool,
         edge: CaretHorizontalEdge,
         primaryScreenHeight: CGFloat,
         screenFrames: [NSRect],
-        mapWebRect: (CGRect) -> CGRect
+        mapWebRect: (CGRect) -> CGRect,
+        firefoxCaretCache: FirefoxCaretCache
     ) -> CaretAnchor? {
         let attr = (forward ? "AXNextTextMarkerForTextMarker" : "AXPreviousTextMarkerForTextMarker") as CFString
         var cursor: CFTypeRef? = parameterizedAttribute(target, attr, startMarker)
@@ -1078,14 +1427,18 @@ enum CaretLocator {
             if let range,
                let rect = boundsForTextMarkerRange(target, range) {
                 let mapped = mapWebRect(rect)
-                if isCaretRect(mapped, withinEditableFrame: editableFrame),
-                   let anchor = validatedCaret(
-                       fromAXRect: mapped,
-                       primaryScreenHeight: primaryScreenHeight,
-                       screenFrames: screenFrames,
-                       edge: edge
-                   ) {
-                    return anchor
+                if isCaretRect(mapped, withinEditableFrame: editableFrame) {
+                    let adjusted = kind == .firefox
+                        ? firefoxCaretCache.adjustedFallbackRect(mapped, pid: pid, now: now)
+                        : mapped
+                    if let anchor = validatedCaret(
+                        fromAXRect: adjusted,
+                        primaryScreenHeight: primaryScreenHeight,
+                        screenFrames: screenFrames,
+                        edge: edge
+                    ) {
+                        return anchor
+                    }
                 }
             }
             cursor = parameterizedAttribute(target, attr, stepMarker)
@@ -1096,24 +1449,106 @@ enum CaretLocator {
     private static func resolveRangeBasedCaret(
         focused: AXUIElement,
         editableEl: AXUIElement,
+        pid: pid_t,
+        kind: TypingAppKind,
         range: CFRange,
+        now: TimeInterval,
         primaryScreenHeight: CGFloat,
         screenFrames: [NSRect],
-        mapWebRect: (CGRect) -> CGRect
+        mapWebRect: (CGRect) -> CGRect,
+        firefoxCaretCache: inout FirefoxCaretCache
     ) -> CaretAnchor? {
         let loc = max(0, range.location)
         let zeroRect = boundsForRange(focused, CFRange(location: loc, length: 0))
+
+        // On Firefox/Gecko, `AXBoundsForRange(loc, 0)` exposes the live `nsCaret`
+        // bottom edge directly, while adjacent character bounds can lag behind
+        // layout shifts. Occasionally Gecko stretches `minY` far upward
+        // (e.g. `height = 115.5` vs `21.5`), so re-anchor to `maxY` when needed,
+        // and cache the rigid vertical offset to correct transient fallbacks.
+        if kind == .firefox, var zRect = zeroRect, zRect.height >= 4 {
+            if zRect.width <= 4 && zRect.height > 36 {
+                let refRect = referenceCharRect(on: focused, near: loc)
+                zRect = normalizedStretchedCaretRect(zRect, referenceCharHeight: refRect?.height)
+                let mappedZ = mapWebRect(zRect)
+                let mappedRefY = refRect.map(mapWebRect)?.minY
+                if let anchor = validatedCaret(
+                    fromAXRect: mappedZ,
+                    primaryScreenHeight: primaryScreenHeight,
+                    screenFrames: screenFrames
+                ) {
+                    firefoxCaretCache.recordLive(
+                        pid: pid,
+                        liveRect: mappedZ,
+                        staleCharMinY: mappedRefY,
+                        location: loc,
+                        now: now
+                    )
+                    return anchor
+                }
+            } else {
+                var mappedZ = mapWebRect(zRect)
+                if zRect.width < 0.9 || firefoxCaretCache.isTransientStaleZeroJump(mappedZ, pid: pid, location: loc, now: now) {
+                    mappedZ = firefoxCaretCache.adjustedFallbackRect(mappedZ, pid: pid, now: now)
+                    if let anchor = validatedCaret(
+                        fromAXRect: mappedZ,
+                        primaryScreenHeight: primaryScreenHeight,
+                        screenFrames: screenFrames
+                    ) {
+                        return anchor
+                    }
+                } else {
+                    var mappedRefY: CGFloat?
+                    let trackingOffset = firefoxCaretCache.pid == pid && abs(firefoxCaretCache.offsetY) >= 6
+                    if trackingOffset {
+                        mappedRefY = referenceCharRect(on: focused, near: loc).map(mapWebRect)?.minY
+                    } else {
+                        let editableFrame = attributeWithFallback(primary: editableEl, fallback: focused, read: frameAttribute).map(mapWebRect)
+                        if !isCaretRect(mappedZ, withinEditableFrame: editableFrame) {
+                            mappedRefY = referenceCharRect(on: focused, near: loc).map(mapWebRect)?.minY
+                        }
+                    }
+                    if let anchor = validatedCaret(
+                        fromAXRect: mappedZ,
+                        primaryScreenHeight: primaryScreenHeight,
+                        screenFrames: screenFrames
+                    ) {
+                        firefoxCaretCache.recordLive(
+                            pid: pid,
+                            liveRect: mappedZ,
+                            staleCharMinY: mappedRefY,
+                            location: loc,
+                            now: now
+                        )
+                        return anchor
+                    }
+                }
+            }
+        }
 
         func neighborAnchor(at charLoc: Int, edge: CaretHorizontalEdge, adjacentZeroX: (CGRect) -> CGFloat) -> CaretAnchor? {
             guard let charRect = boundsForRange(focused, CFRange(location: charLoc, length: 1)),
                   charRect.width > 0,
                   charRect.width <= 200,
-                  charRect.height >= 4,
-                  zeroRect == nil || zeroRect!.height < 4 || abs(adjacentZeroX(charRect) - zeroRect!.minX) <= 6 else {
+                  charRect.height >= 4 else {
                 return nil
             }
+            if let zRect = zeroRect, zRect.height >= 4 {
+                guard abs(adjacentZeroX(charRect) - zRect.minX) <= 6,
+                      isNeighborCharRectVerticallyCompatible(
+                          charRect: charRect,
+                          zeroRect: zRect,
+                          allowAppKitShift: kind == .native
+                      ) else {
+                    return nil
+                }
+            }
+            let mapped = mapWebRect(charRect)
+            let adjusted = kind == .firefox
+                ? firefoxCaretCache.adjustedFallbackRect(mapped, pid: pid, now: now)
+                : mapped
             return validatedCaret(
-                fromAXRect: mapWebRect(charRect),
+                fromAXRect: adjusted,
                 primaryScreenHeight: primaryScreenHeight,
                 screenFrames: screenFrames,
                 edge: edge
@@ -1435,6 +1870,7 @@ final class TypingMonitor {
     private var axActivationCache = CaretLocator.AXActivationCache()
     private var appKindByPID: [pid_t: TypingAppKind] = [:]
     private var cachedZoomFrames = CaretLocator.CachedZoomFrames()
+    private var firefoxCaretCache = CaretLocator.FirefoxCaretCache()
     private let lock = NSLock()
     private var inFlightCount = 0
     private var lastKnownTrusted = AXIsProcessTrusted()
@@ -1598,7 +2034,8 @@ final class TypingMonitor {
                 primaryScreenHeight: primaryScreenHeight,
                 screenFrames: screenFrames,
                 axActivationCache: &self.axActivationCache,
-                cachedZoomFrames: &self.cachedZoomFrames
+                cachedZoomFrames: &self.cachedZoomFrames,
+                firefoxCaretCache: &self.firefoxCaretCache
             )
             self.lock.lock()
             self.inFlightCount = max(0, self.inFlightCount - 1)

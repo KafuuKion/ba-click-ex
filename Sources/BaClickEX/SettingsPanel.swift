@@ -172,6 +172,11 @@ struct SettingsPanelView: View {
                 help: L10n.t("overlayCap4KHelp")
             )
             switchRow(
+                L10n.t("overlayCompactRegion"),
+                isOn: store.binding(\.overlayCompactRegionEnabled),
+                help: L10n.t("overlayCompactRegionHelp")
+            )
+            switchRow(
                 L10n.t("highLoadProtection"),
                 isOn: store.binding(\.highLoadProtectionEnabled),
                 help: L10n.t("highLoadProtectionHelp")
